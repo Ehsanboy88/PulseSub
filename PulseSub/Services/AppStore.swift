@@ -1,0 +1,661 @@
+import Foundation
+import Combine
+import SwiftUI
+import UIKit
+
+@MainActor
+final class AppStore: ObservableObject {
+    @Published var sources: [SubscriptionSource] = SubscriptionSource.defaults
+    @Published var nodes: [ProxyNode] = []
+    @Published var favorites: [ProxyNode] = []
+    @Published var history: [ScanSnapshot] = []
+    @Published var settings: ScanSettings = ScanSettings()
+    @Published var spoof: SpoofProfile = SpoofProfile()
+    @Published var sniCandidates: [SNICandidate] = SNICandidate.defaults
+    @Published var dnsCandidates: [DNSCandidate] = DNSCandidate.defaults
+
+    @Published var isFetching = false
+    @Published var isScanning = false
+    @Published var isTestingSNIs = false
+    @Published var isTestingDNS = false
+    @Published var scanProgress: Double = 0
+    @Published var scanTotal = 0
+    @Published var scanDone = 0
+    @Published var statusLine: String = "Ready to fetch & scan on your network"
+    @Published var publicIPInfo: String = "Tap to check"
+    @Published var toastMessage: String? = nil
+
+    let networkMonitor = NetworkMonitor()
+    private let geoService = GeoService()
+    private var scanTask: Task<Void, Never>? = nil
+    private var toastTask: Task<Void, Never>? = nil
+    private var cancellables = Set<AnyCancellable>()
+
+    private enum Keys {
+        static let sources = "pulsesub.sources.v1"
+        static let favorites = "pulsesub.favorites.v1"
+        static let history = "pulsesub.history.v1"
+        static let settings = "pulsesub.settings.v1"
+        static let spoof = "pulsesub.spoof.v1"
+        static let sniList = "pulsesub.sni.v1"
+    }
+
+    init() {
+        loadPersistedState()
+        networkMonitor.$currentKind
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+    }
+
+    // MARK: - Derived Stats & Top Picks
+
+    var aliveNodes: [ProxyNode] {
+        nodes.filter { $0.status.isAlive }
+    }
+
+    var tlsOKCount: Int {
+        nodes.filter { $0.status == .tlsOK }.count
+    }
+
+    var testedCount: Int {
+        nodes.filter { $0.status != .untested && $0.status != .testing }.count
+    }
+
+    var availableCountries: [String] {
+        let codes = Set(nodes.map(\.countryCode).filter { !$0.isEmpty })
+        return codes.sorted()
+    }
+
+    var topPicks: [ProxyNode] {
+        let sorted = nodes
+            .filter { $0.status.isAlive && $0.latencyMs != nil }
+            .sorted { a, b in
+                if a.status.sortRank != b.status.sortRank {
+                    return a.status.sortRank < b.status.sortRank
+                }
+                return (a.latencyMs ?? Int.max) < (b.latencyMs ?? Int.max)
+            }
+
+        let targetCount = max(1, settings.topCount)
+        if !settings.diverseCountries {
+            return Array(sorted.prefix(targetCount))
+        }
+
+        var usedCountries = Set<String>()
+        var result: [ProxyNode] = []
+        // First pass: 1 best per country (skip unknown until second pass)
+        for n in sorted where n.countryCode != "XX" && !usedCountries.contains(n.countryCode) {
+            usedCountries.insert(n.countryCode)
+            result.append(n)
+            if result.count >= targetCount { return result }
+        }
+        // Second pass: fill remaining slots with fastest remaining nodes
+        let pickedIDs = Set(result.map(\.id))
+        for n in sorted where !pickedIDs.contains(n.id) {
+            result.append(n)
+            if result.count >= targetCount { break }
+        }
+        return result
+    }
+
+    var currentNetwork: NetworkKind {
+        networkMonitor.currentKind
+    }
+
+    // MARK: - Toast
+
+    func showToast(_ message: String) {
+        toastTask?.cancel()
+        toastMessage = message
+        toastTask = Task {
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            if !Task.isCancelled {
+                toastMessage = nil
+            }
+        }
+    }
+
+    // MARK: - Sources & Fetch
+
+    func fetchAndScan() {
+        scanTask?.cancel()
+        scanTask = Task {
+            await performFetch()
+            if !Task.isCancelled && !nodes.isEmpty {
+                await performScan()
+            }
+        }
+    }
+
+    func fetchOnly() {
+        Task { await performFetch() }
+    }
+
+    func scanCurrentPool() {
+        scanTask?.cancel()
+        scanTask = Task { await performScan() }
+    }
+
+    func cancelScan() {
+        scanTask?.cancel()
+        isScanning = false
+        isFetching = false
+        statusLine = "Scan stopped"
+        showToast("Scan stopped")
+    }
+
+    private func performFetch() async {
+        let enabled = sources.filter(\.isEnabled)
+        guard !enabled.isEmpty else {
+            showToast("Enable at least one source first")
+            return
+        }
+
+        isFetching = true
+        statusLine = "Fetching \(enabled.count) GitHub sources..."
+
+        var merged: [ProxyNode] = []
+        var seenIDs = Set<String>()
+
+        for i in sources.indices where sources[i].isEnabled {
+            if Task.isCancelled { break }
+            let src = sources[i]
+            let start = CFAbsoluteTimeGetCurrent()
+            sources[i].lastStatus = "Loading..."
+
+            guard let url = URL(string: src.url) else {
+                sources[i].lastStatus = "Invalid URL"
+                continue
+            }
+
+            do {
+                var req = URLRequest(url: url, timeoutInterval: 15)
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                let elapsed = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+                guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                    sources[i].lastStatus = "HTTP error"
+                    sources[i].lastLatencyMs = elapsed
+                    continue
+                }
+                let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+                let uris = ConfigParser.extractURIs(from: text)
+                var accepted = 0
+                for uri in uris {
+                    guard let node = ConfigParser.parse(uri: uri, sourceName: src.name) else { continue }
+                    if settings.hideUnencrypted && node.security == .none { continue }
+                    if settings.hideIRDomains && (node.host.lowercased().hasSuffix(".ir") || node.host.lowercased().contains("ir-learn")) { continue }
+                    if settings.hidePostQuantum && node.hasPostQuantum { continue }
+                    if seenIDs.insert(node.id).inserted {
+                        merged.append(node)
+                        accepted += 1
+                    }
+                }
+                sources[i].lastCount = accepted
+                sources[i].lastStatus = "OK (\(accepted))"
+                sources[i].lastFetchAt = Date()
+                sources[i].lastLatencyMs = elapsed
+            } catch {
+                sources[i].lastStatus = "Unreachable"
+            }
+        }
+
+        // Preserve any favorite/custom-imported nodes
+        nodes = merged
+        isFetching = false
+        saveSources()
+        if merged.isEmpty {
+            statusLine = "No configs fetched. Check network or sources."
+        } else {
+            statusLine = "Loaded \(merged.count) unique configs. Ready to probe."
+        }
+    }
+
+    // MARK: - On-Device Live Probe
+
+    private func performScan() async {
+        guard !nodes.isEmpty else {
+            showToast("Fetch sources first")
+            return
+        }
+
+        isScanning = true
+        let limit = min(nodes.count, max(20, settings.maxPoolSize))
+        // Pick balanced spread across loaded nodes so multiple countries & protocols are sampled
+        let indices: [Int]
+        if limit >= nodes.count {
+            indices = Array(0..<nodes.count)
+        } else {
+            let strideVal = Double(nodes.count) / Double(limit)
+            indices = (0..<limit).map { min(nodes.count - 1, Int(Double($0) * strideVal)) }
+        }
+
+        for idx in indices {
+            nodes[idx].status = .untested
+            nodes[idx].latencyMs = nil
+            nodes[idx].tlsLatencyMs = nil
+        }
+
+        scanTotal = indices.count
+        scanDone = 0
+        scanProgress = 0
+        statusLine = "Testing \(scanTotal) configs on \(currentNetwork.rawValue)..."
+
+        let timeout = settings.timeoutSeconds
+        let checkTLS = settings.tlsHandshakeProbe
+        let doublePass = settings.doublePassMedian
+        let maxConcurrent = max(6, min(40, settings.concurrency))
+        let activeSpoofSNI = (spoof.enabled && !spoof.sni.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            ? spoof.sni.trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
+        let protectReality = spoof.protectReality
+
+        await withTaskGroup(of: (Int, NetworkProbeEngine.ProbeOutcome).self) { group in
+            var nextPos = 0
+            func submitNext() {
+                guard nextPos < indices.count, !Task.isCancelled else { return }
+                let idx = indices[nextPos]
+                nextPos += 1
+                let node = nodes[idx]
+                let overrideSNI: String?
+                if let s = activeSpoofSNI, !(node.security == .reality && protectReality) {
+                    overrideSNI = s
+                } else {
+                    overrideSNI = nil
+                }
+                group.addTask {
+                    let outcome = await NetworkProbeEngine.probeNode(
+                        node,
+                        timeout: timeout,
+                        checkTLS: checkTLS,
+                        doublePass: doublePass,
+                        overrideSNI: overrideSNI
+                    )
+                    return (idx, outcome)
+                }
+            }
+
+            for _ in 0..<min(maxConcurrent, indices.count) {
+                submitNext()
+            }
+
+            for await (idx, outcome) in group {
+                if Task.isCancelled { break }
+                if nodes.indices.contains(idx) {
+                    nodes[idx].status = outcome.status
+                    nodes[idx].latencyMs = outcome.latencyMs
+                    nodes[idx].tlsLatencyMs = outcome.tlsLatencyMs
+                    nodes[idx].lastTestedAt = Date()
+                    nodes[idx].lastTestedSNI = outcome.testedSNI
+                }
+                scanDone += 1
+                scanProgress = Double(scanDone) / Double(max(1, scanTotal))
+                if scanDone % 5 == 0 || scanDone == scanTotal {
+                    let alive = aliveNodes.count
+                    statusLine = "Scanned \(scanDone)/\(scanTotal) · \(alive) working (\(tlsOKCount) TLS OK)"
+                }
+                submitNext()
+            }
+        }
+
+        isScanning = false
+        let top = topPicks
+        let alive = aliveNodes.count
+        let tlsOK = tlsOKCount
+
+        // Fill unknown country flags for top picks using GeoService (non-blocking bounded)
+        for pick in top where pick.countryCode == "XX" {
+            if let info = await geoService.lookup(host: pick.host),
+               let idx = nodes.firstIndex(where: { $0.id == pick.id }) {
+                nodes[idx].countryCode = info.code
+                nodes[idx].flag = info.flag
+                nodes[idx].countryName = info.name
+            }
+        }
+
+        if !Task.isCancelled && alive > 0 {
+            let snap = ScanSnapshot(
+                id: UUID(),
+                date: Date(),
+                network: currentNetwork,
+                scannedCount: scanDone,
+                aliveCount: alive,
+                tlsOKCount: tlsOK,
+                topNodes: Array(topPicks.prefix(20))
+            )
+            history.insert(snap, at: 0)
+            if history.count > 20 { history = Array(history.prefix(20)) }
+            saveHistory()
+            statusLine = "Done · \(alive) alive (\(tlsOK) TLS OK) on \(currentNetwork.rawValue)"
+            showToast("Found \(alive) working configs")
+        } else if !Task.isCancelled {
+            statusLine = "0 reachable in this batch. Try increasing timeout or sources."
+        }
+    }
+
+    func retestSingleNode(_ nodeID: String, overrideSNI: String? = nil) async -> ProxyNode? {
+        guard let idx = nodes.firstIndex(where: { $0.id == nodeID }) else { return nil }
+        nodes[idx].status = .testing
+        let node = nodes[idx]
+        let outcome = await NetworkProbeEngine.probeNode(
+            node,
+            timeout: max(2.5, settings.timeoutSeconds),
+            checkTLS: true,
+            doublePass: true,
+            overrideSNI: overrideSNI
+        )
+        if nodes.indices.contains(idx) {
+            nodes[idx].status = outcome.status
+            nodes[idx].latencyMs = outcome.latencyMs
+            nodes[idx].tlsLatencyMs = outcome.tlsLatencyMs
+            nodes[idx].lastTestedAt = Date()
+            nodes[idx].lastTestedSNI = outcome.testedSNI
+            return nodes[idx]
+        }
+        return nil
+    }
+
+    // MARK: - SNI Spoof Lab Benchmark
+
+    func benchmarkSNIs() {
+        guard !isTestingSNIs else { return }
+        isTestingSNIs = true
+        for i in sniCandidates.indices {
+            sniCandidates[i].status = .testing
+            sniCandidates[i].latencyMs = nil
+        }
+
+        Task {
+            await withTaskGroup(of: (Int, ProbeStatus, Int?).self) { group in
+                for i in sniCandidates.indices {
+                    let host = sniCandidates[i].host
+                    group.addTask {
+                        let (st, ms) = await NetworkProbeEngine.probeSNIHost(host, timeout: 3.2)
+                        return (i, st, ms)
+                    }
+                }
+                for await (idx, st, ms) in group {
+                    if sniCandidates.indices.contains(idx) {
+                        sniCandidates[idx].status = st
+                        sniCandidates[idx].latencyMs = ms
+                    }
+                }
+            }
+            sniCandidates.sort { a, b in
+                if a.status.sortRank != b.status.sortRank { return a.status.sortRank < b.status.sortRank }
+                return (a.latencyMs ?? Int.max) < (b.latencyMs ?? Int.max)
+            }
+            isTestingSNIs = false
+            saveSNIs()
+            if let best = sniCandidates.first(where: { $0.status == .tlsOK && $0.latencyMs != nil }) {
+                showToast("Fastest SNI: \(best.host) (\(best.latencyMs!) ms)")
+            }
+        }
+    }
+
+    func addCustomSNI(_ host: String) {
+        let clean = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+            .components(separatedBy: "/").first ?? ""
+        guard !clean.isEmpty, clean.contains("."), !sniCandidates.contains(where: { $0.host == clean }) else {
+            showToast("Enter a valid domain (e.g. cloudflare.com)")
+            return
+        }
+        sniCandidates.insert(SNICandidate(host: clean, label: "Custom"), at: 0)
+        saveSNIs()
+        showToast("Added \(clean)")
+    }
+
+    func removeSNI(_ id: String) {
+        sniCandidates.removeAll { $0.id == id }
+        saveSNIs()
+    }
+
+    func applyFastestSNI() {
+        guard let best = sniCandidates.first(where: { $0.status == .tlsOK }) else {
+            showToast("Run SNI Benchmark first")
+            return
+        }
+        spoof.sni = best.host
+        spoof.hostHeader = best.host
+        spoof.enabled = true
+        saveSpoof()
+        showToast("Spoof SNI set to \(best.host)")
+    }
+
+    // MARK: - DNS Tester & IP Info
+
+    func benchmarkDNS() {
+        guard !isTestingDNS else { return }
+        isTestingDNS = true
+        for i in dnsCandidates.indices {
+            dnsCandidates[i].status = .testing
+            dnsCandidates[i].latencyMs = nil
+        }
+        Task {
+            await withTaskGroup(of: (Int, ProbeStatus, Int?).self) { group in
+                for i in dnsCandidates.indices {
+                    let srv = dnsCandidates[i].server
+                    group.addTask {
+                        let (st, ms) = await NetworkProbeEngine.probeDNSServer(srv, timeout: 2.5)
+                        return (i, st, ms)
+                    }
+                }
+                for await (idx, st, ms) in group {
+                    if dnsCandidates.indices.contains(idx) {
+                        dnsCandidates[idx].status = st
+                        dnsCandidates[idx].latencyMs = ms
+                    }
+                }
+            }
+            dnsCandidates.sort { a, b in
+                if a.status.sortRank != b.status.sortRank { return a.status.sortRank < b.status.sortRank }
+                return (a.latencyMs ?? Int.max) < (b.latencyMs ?? Int.max)
+            }
+            isTestingDNS = false
+        }
+    }
+
+    func refreshPublicIP() {
+        publicIPInfo = "Checking..."
+        Task {
+            publicIPInfo = await geoService.fetchPublicIPInfo()
+        }
+    }
+
+    // MARK: - Sources Management
+
+    func addCustomSource(name: String, url: String) {
+        let cleanURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanURL.lowercased().hasPrefix("http://") || cleanURL.lowercased().hasPrefix("https://") else {
+            showToast("URL must start with https:// or http://")
+            return
+        }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (URL(string: cleanURL)?.host ?? "Custom Source")
+            : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let src = SubscriptionSource(
+            id: UUID().uuidString,
+            name: cleanName,
+            url: cleanURL,
+            category: "Custom",
+            isEnabled: true,
+            isBuiltIn: false
+        )
+        sources.insert(src, at: 0)
+        saveSources()
+        showToast("Added source: \(cleanName)")
+    }
+
+    func removeSource(_ id: String) {
+        sources.removeAll { $0.id == id && !$0.isBuiltIn }
+        saveSources()
+    }
+
+    func importRawText(_ raw: String, sourceName: String = "Clipboard") {
+        let uris = ConfigParser.extractURIs(from: raw)
+        var added = 0
+        var existing = Set(nodes.map(\.id))
+        for uri in uris {
+            if let node = ConfigParser.parse(uri: uri, sourceName: sourceName),
+               existing.insert(node.id).inserted {
+                nodes.insert(node, at: 0)
+                added += 1
+            }
+        }
+        if added > 0 {
+            statusLine = "Imported \(added) configs from \(sourceName)"
+            showToast("Imported \(added) configs")
+        } else {
+            showToast("No valid proxy URIs found")
+        }
+    }
+
+    // MARK: - Favorites
+
+    func isFavorite(_ node: ProxyNode) -> Bool {
+        favorites.contains(where: { $0.id == node.id })
+    }
+
+    func toggleFavorite(_ node: ProxyNode) {
+        if let idx = favorites.firstIndex(where: { $0.id == node.id }) {
+            favorites.remove(at: idx)
+            showToast("Removed from favorites")
+        } else {
+            favorites.insert(node, at: 0)
+            showToast("Saved to favorites")
+        }
+        saveFavorites()
+    }
+
+    // MARK: - Export Helpers
+
+    func effectiveNode(_ node: ProxyNode) -> ProxyNode {
+        ConfigParser.applySpoof(to: node, profile: spoof)
+    }
+
+    func copyURI(for node: ProxyNode) {
+        let final = effectiveNode(node)
+        UIPasteboard.general.string = final.rawURI
+        let tag = (spoof.enabled && final.rawURI != node.rawURI) ? " (spoofed)" : ""
+        showToast("Copied \(node.countryCode) \(node.proto.rawValue)\(tag)")
+    }
+
+    func copyBatch(_ list: [ProxyNode], base64: Bool = false) {
+        guard !list.isEmpty else {
+            showToast("Nothing to copy yet")
+            return
+        }
+        let uris = list.map { effectiveNode($0).rawURI }
+        UIPasteboard.general.string = base64
+            ? ConfigParser.encodeBase64Subscription(uris: uris)
+            : uris.joined(separator: "\n")
+        showToast(base64 ? "Copied Base64 (\(list.count) nodes)" : "Copied \(list.count) links")
+    }
+
+    func makeExportFile(content: String, filename: String) -> URL? {
+        let dir = FileManager.default.temporaryDirectory
+        let url = dir.appendingPathComponent(filename)
+        do {
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    func openInClient(_ node: ProxyNode, client: VPNClientApp) {
+        let final = effectiveNode(node)
+        UIPasteboard.general.string = final.rawURI
+        guard let url = client.importURL(for: final.rawURI) else {
+            showToast("Copied link — open \(client.rawValue) to paste")
+            return
+        }
+        UIApplication.shared.open(url, options: [:]) { success in
+            Task { @MainActor in
+                if !success {
+                    self.showToast("\(client.rawValue) not installed — link copied")
+                }
+            }
+        }
+    }
+
+    // MARK: - Persistence
+
+    private func loadPersistedState() {
+        let d = UserDefaults.standard
+        if let data = d.data(forKey: Keys.sources),
+           let decoded = try? JSONDecoder().decode([SubscriptionSource].self, from: data),
+           !decoded.isEmpty {
+            sources = decoded
+        }
+        if let data = d.data(forKey: Keys.favorites),
+           let decoded = try? JSONDecoder().decode([ProxyNode].self, from: data) {
+            favorites = decoded
+        }
+        if let data = d.data(forKey: Keys.history),
+           let decoded = try? JSONDecoder().decode([ScanSnapshot].self, from: data) {
+            history = decoded
+        }
+        if let data = d.data(forKey: Keys.settings),
+           let decoded = try? JSONDecoder().decode(ScanSettings.self, from: data) {
+            settings = decoded
+        }
+        if let data = d.data(forKey: Keys.spoof),
+           let decoded = try? JSONDecoder().decode(SpoofProfile.self, from: data) {
+            spoof = decoded
+        }
+        if let data = d.data(forKey: Keys.sniList),
+           let decoded = try? JSONDecoder().decode([SNICandidate].self, from: data),
+           !decoded.isEmpty {
+            sniCandidates = decoded
+        }
+    }
+
+    func saveSources() {
+        if let data = try? JSONEncoder().encode(sources) {
+            UserDefaults.standard.set(data, forKey: Keys.sources)
+        }
+    }
+
+    func saveFavorites() {
+        if let data = try? JSONEncoder().encode(favorites) {
+            UserDefaults.standard.set(data, forKey: Keys.favorites)
+        }
+    }
+
+    func saveHistory() {
+        if let data = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(data, forKey: Keys.history)
+        }
+    }
+
+    func saveSettings() {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: Keys.settings)
+        }
+    }
+
+    func saveSpoof() {
+        if let data = try? JSONEncoder().encode(spoof) {
+            UserDefaults.standard.set(data, forKey: Keys.spoof)
+        }
+    }
+
+    func saveSNIs() {
+        if let data = try? JSONEncoder().encode(sniCandidates) {
+            UserDefaults.standard.set(data, forKey: Keys.sniList)
+        }
+    }
+
+    func clearHistory() {
+        history = []
+        saveHistory()
+        showToast("History cleared")
+    }
+}
