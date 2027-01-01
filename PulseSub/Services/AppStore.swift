@@ -24,6 +24,9 @@ final class AppStore: ObservableObject {
     @Published var statusLine: String = "Ready to fetch & scan on your network"
     @Published var publicIPInfo: String = "Tap to check"
     @Published var toastMessage: String? = nil
+    @Published var subServerRunning = false
+    @Published var subServerPort: UInt16 = 18443
+    @Published var subServerLastHit: String = ""
 
     let networkMonitor = NetworkMonitor()
     private let geoService = GeoService()
@@ -42,6 +45,13 @@ final class AppStore: ObservableObject {
 
     init() {
         loadPersistedState()
+        LocalSubServer.shared.onStateChange = { [weak self] running, port, hit in
+            guard let self else { return }
+            self.subServerRunning = running
+            self.subServerPort = port
+            self.subServerLastHit = hit
+        }
+        LocalSubServer.shared.startIfNeeded()
         networkMonitor.$currentKind
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -414,6 +424,7 @@ final class AppStore: ObservableObject {
             history.insert(snap, at: 0)
             if history.count > 20 { history = Array(history.prefix(20)) }
             saveHistory()
+            syncLocalSubServer()
             statusLine = "Done · \(alive) alive (\(tlsOK) TLS OK) on \(currentNetwork.rawValue)"
             showToast("Found \(alive) working configs")
         } else if !Task.isCancelled {
@@ -692,6 +703,91 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // MARK: - Local Subscription Server & One-Tap Direct App Import
+
+    func syncLocalSubServer() {
+        let picks = topPicks
+        let uris = picks.map { effectiveNode($0).rawURI }
+        let b64 = ConfigParser.encodeBase64Subscription(uris: uris)
+        let json = ConfigParser.exportSingBoxJSON(nodes: picks, profile: spoof)
+        let yaml = ConfigParser.exportClashYAML(nodes: picks, profile: spoof)
+        let title = "PulseSub Top \(picks.count)"
+        LocalSubServer.shared.updatePayload(
+            LocalSubServer.Payload(
+                title: title,
+                rawText: uris.joined(separator: "\n"),
+                base64Text: b64,
+                hiddifyJSON: json,
+                clashYAML: yaml
+            )
+        )
+    }
+
+    func ensureLocalSubServerRunning() {
+        syncLocalSubServer()
+        LocalSubServer.shared.startIfNeeded()
+    }
+
+    func subEndpointURL(path: String = "/sub") -> String {
+        let normalized = path.hasPrefix("/") ? path : "/\(path)"
+        return "http://127.0.0.1:\(subServerPort)\(normalized)"
+    }
+
+    func copyLocalSubURL(path: String = "/sub") {
+        guard !topPicks.isEmpty else {
+            showToast("Run a scan first")
+            return
+        }
+        ensureLocalSubServerRunning()
+        let urlStr = subEndpointURL(path: path)
+        UIPasteboard.general.string = urlStr
+        showToast("Copied local sub link")
+    }
+
+    func openHiddifyJSONDirectly() {
+        openTopSubscription(in: .hiddify, preferJSON: true)
+    }
+
+    func openTopSubscription(in client: VPNClientApp, preferJSON: Bool = false) {
+        let picks = topPicks
+        guard !picks.isEmpty else {
+            showToast("Run a scan first")
+            return
+        }
+        ensureLocalSubServerRunning()
+        LocalSubServer.shared.extendBackgroundWindow()
+
+        let endpoint: String
+        if client == .hiddify && preferJSON {
+            endpoint = "/hiddify.json"
+        } else if client == .singBox {
+            endpoint = "/hiddify.json"
+        } else if client == .clash {
+            endpoint = "/clash.yaml"
+        } else {
+            endpoint = "/sub"
+        }
+
+        let subURL = subEndpointURL(path: endpoint)
+        let profileName = "PulseSub-Top\(picks.count)"
+        UIPasteboard.general.string = subURL
+
+        guard let deepLink = client.subscriptionImportURL(for: subURL, name: profileName) else {
+            showToast("Sub link copied — open \(client.rawValue)")
+            return
+        }
+
+        UIApplication.shared.open(deepLink, options: [:]) { success in
+            Task { @MainActor in
+                if success {
+                    self.showToast("Opening \(client.rawValue)...")
+                } else {
+                    self.showToast("\(client.rawValue) not installed — link copied")
+                }
+            }
+        }
+    }
+
     // MARK: - Persistence
 
     private func loadPersistedState() {
@@ -757,12 +853,14 @@ final class AppStore: ObservableObject {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: Keys.settings)
         }
+        syncLocalSubServer()
     }
 
     func saveSpoof() {
         if let data = try? JSONEncoder().encode(spoof) {
             UserDefaults.standard.set(data, forKey: Keys.spoof)
         }
+        syncLocalSubServer()
     }
 
     func saveSNIs() {

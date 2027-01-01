@@ -381,34 +381,43 @@ struct DNSCandidate: Identifiable, Codable, Hashable {
 
 enum VPNClientApp: String, CaseIterable, Identifiable {
     case hiddify = "Hiddify"
-    case streisand = "Streisand"
+    case happ = "Happ"
     case v2box = "V2Box"
+    case streisand = "Streisand"
     case shadowrocket = "Shadowrocket"
     case foxray = "FoXray"
-    case happ = "Happ"
+    case v2raytun = "v2RayTun"
+    case singBox = "sing-box"
+    case clash = "Clash"
 
     var id: String { rawValue }
 
     var systemImage: String {
         switch self {
         case .hiddify: return "bolt.shield.fill"
-        case .streisand: return "shield.lefthalf.filled"
+        case .happ: return "sparkles"
         case .v2box: return "cube.transparent.fill"
+        case .streisand: return "shield.lefthalf.filled"
         case .shadowrocket: return "paperplane.fill"
         case .foxray: return "flame.fill"
-        case .happ: return "sparkles"
+        case .v2raytun: return "antenna.radiowaves.left.and.right"
+        case .singBox: return "shippingbox.fill"
+        case .clash: return "flame.circle.fill"
         }
     }
 
+    /// Single-node import deep link (vless://, vmess://, etc.)
     func importURL(for rawURI: String) -> URL? {
         guard let encoded = rawURI.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return nil }
         switch self {
         case .hiddify:
             return URL(string: "hiddify://import/\(rawURI)") ?? URL(string: "hiddify://import/\(encoded)")
+        case .happ:
+            return URL(string: "happ://add/\(rawURI)") ?? URL(string: "happ://add/\(encoded)")
+        case .v2box:
+            return URL(string: "v2box://install-config?url=\(encoded)#PulseSub")
         case .streisand:
             return URL(string: "streisand://import/\(rawURI)") ?? URL(string: "streisand://import/\(encoded)")
-        case .v2box:
-            return URL(string: "v2box://install-sub?url=\(encoded)&name=PulseSub")
         case .shadowrocket:
             let b64 = Data(rawURI.utf8).base64EncodedString()
                 .replacingOccurrences(of: "+", with: "-")
@@ -416,9 +425,45 @@ enum VPNClientApp: String, CaseIterable, Identifiable {
                 .replacingOccurrences(of: "=", with: "")
             return URL(string: "shadowrocket://add/\(b64)")
         case .foxray:
-            return URL(string: "foxray://import/\(encoded)")
+            let b64 = Data(rawURI.utf8).base64EncodedString()
+            return URL(string: "foxray://yiguo.dev/sub/add/?url=\(b64)#PulseSub") ?? URL(string: "foxray://import/\(encoded)")
+        case .v2raytun:
+            return URL(string: "v2raytun://import/\(rawURI)") ?? URL(string: "v2raytun://import/\(encoded)")
+        case .singBox:
+            return URL(string: "sing-box://import-remote-profile?url=\(encoded)#PulseSub")
+        case .clash:
+            return URL(string: "clash://install-config?url=\(encoded)&name=PulseSub")
+        }
+    }
+
+    /// Subscription-URL deep link (`http://127.0.0.1:PORT/sub` etc.) using each client's verified scheme
+    func subscriptionImportURL(for subURL: String, name: String) -> URL? {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=#?")
+        let encodedURL = subURL.addingPercentEncoding(withAllowedCharacters: allowed) ?? subURL
+        let encodedName = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? "PulseSub"
+        let b64URL = Data(subURL.utf8).base64EncodedString()
+        let encodedB64 = b64URL.addingPercentEncoding(withAllowedCharacters: allowed) ?? b64URL
+
+        switch self {
+        case .hiddify:
+            return URL(string: "hiddify://import/\(subURL)#\(encodedName)")
         case .happ:
-            return URL(string: "happ://add/\(rawURI)") ?? URL(string: "happ://add/\(encoded)")
+            return URL(string: "happ://add/\(subURL)")
+        case .streisand:
+            return URL(string: "streisand://import/\(subURL)#\(encodedName)")
+        case .v2box:
+            return URL(string: "v2box://install-sub?url=\(encodedURL)&name=\(encodedName)")
+        case .shadowrocket:
+            return URL(string: "shadowrocket://add/sub://\(encodedB64)?remark=\(encodedName)")
+        case .foxray:
+            return URL(string: "foxray://yiguo.dev/sub/add/?url=\(encodedB64)#\(encodedName)")
+        case .v2raytun:
+            return URL(string: "v2raytun://import/\(subURL)")
+        case .singBox:
+            return URL(string: "sing-box://import-remote-profile?url=\(encodedURL)#\(encodedName)")
+        case .clash:
+            return URL(string: "clash://install-config?url=\(encodedURL)&name=\(encodedName)")
         }
     }
 }

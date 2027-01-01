@@ -5,6 +5,7 @@ struct TopTenView: View {
     @State private var selectedNode: ProxyNode? = nil
     @State private var qrNode: ProxyNode? = nil
     @State private var showBatchQR = false
+    @State private var showSubLinkSheet = false
     @State private var shareURL: URL? = nil
     @State private var showShareSheet = false
 
@@ -62,6 +63,9 @@ struct TopTenView: View {
                     subtitle: "Scan in Hiddify, Streisand, or v2rayNG",
                     payload: b64
                 )
+            }
+            .sheet(isPresented: $showSubLinkSheet) {
+                SubLinkSheet()
             }
             .sheet(isPresented: $showShareSheet) {
                 if let url = shareURL {
@@ -207,33 +211,78 @@ struct TopTenView: View {
     }
 
     private var batchActionsCard: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                actionPill(title: "Copy All", icon: "doc.on.doc.fill", color: GlassPalette.cyan) {
-                    store.copyBatch(store.topPicks, base64: false)
-                }
-                actionPill(title: "Base64 Sub", icon: "text.badge.checkmark", color: GlassPalette.emerald) {
-                    store.copyBatch(store.topPicks, base64: true)
-                }
-                actionPill(title: "Hiddify JSON", icon: "curlybraces", color: GlassPalette.violet) {
-                    let json = ConfigParser.exportSingBoxJSON(nodes: store.topPicks, profile: store.spoof)
-                    if let url = store.makeExportFile(content: json, filename: "PulseSub-Hiddify.json") {
-                        shareURL = url
-                        showShareSheet = true
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    store.openHiddifyJSONDirectly()
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "bolt.shield.fill")
+                            .font(.subheadline.weight(.bold))
+                        Text("Add to Hiddify")
+                            .font(.subheadline.weight(.bold))
                     }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(
+                        LinearGradient(colors: [GlassPalette.violet, GlassPalette.cyan.opacity(0.9)], startPoint: .leading, endPoint: .trailing),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
                 }
-                actionPill(title: "Clash YAML", icon: "doc.plaintext.fill", color: GlassPalette.amber) {
-                    let yaml = ConfigParser.exportClashYAML(nodes: store.topPicks, profile: store.spoof)
-                    if let url = store.makeExportFile(content: yaml, filename: "PulseSub-Clash.yaml") {
-                        shareURL = url
-                        showShareSheet = true
+                .buttonStyle(.plain)
+
+                Button {
+                    store.ensureLocalSubServerRunning()
+                    showSubLinkSheet = true
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "link.badge.plus")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(GlassPalette.emerald)
+                        Text("Sub Link & Apps")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(GlassPalette.emerald.opacity(0.18), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(GlassPalette.emerald.opacity(0.45), lineWidth: 1)
+                    )
                 }
-                actionPill(title: "Batch QR", icon: "qrcode", color: .white) {
-                    showBatchQR = true
-                }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 2)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    actionPill(title: "Copy All", icon: "doc.on.doc.fill", color: GlassPalette.cyan) {
+                        store.copyBatch(store.topPicks, base64: false)
+                    }
+                    actionPill(title: "Base64 Sub", icon: "text.badge.checkmark", color: GlassPalette.emerald) {
+                        store.copyBatch(store.topPicks, base64: true)
+                    }
+                    actionPill(title: "Hiddify File", icon: "curlybraces", color: GlassPalette.violet) {
+                        let json = ConfigParser.exportSingBoxJSON(nodes: store.topPicks, profile: store.spoof)
+                        if let url = store.makeExportFile(content: json, filename: "PulseSub-Hiddify.json") {
+                            shareURL = url
+                            showShareSheet = true
+                        }
+                    }
+                    actionPill(title: "Clash File", icon: "doc.plaintext.fill", color: GlassPalette.amber) {
+                        let yaml = ConfigParser.exportClashYAML(nodes: store.topPicks, profile: store.spoof)
+                        if let url = store.makeExportFile(content: yaml, filename: "PulseSub-Clash.yaml") {
+                            shareURL = url
+                            showShareSheet = true
+                        }
+                    }
+                    actionPill(title: "Batch QR", icon: "qrcode", color: .white) {
+                        showBatchQR = true
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
         }
     }
 
