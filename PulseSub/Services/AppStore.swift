@@ -147,6 +147,30 @@ final class AppStore: ObservableObject {
         showToast("Scan stopped")
     }
 
+    private func fetchSubscriptionBody(from url: URL) async throws -> (text: String, elapsedMs: Int, statusCode: Int) {
+        let start = CFAbsoluteTimeGetCurrent()
+        // Panel subs (Marzban, 3x-ui, Remnawave, QuorConnect) serve HTML to browser UAs
+        // and real proxy links to VPN client UAs like v2rayNG / HiddifyNext / Happ.
+        let userAgents = ["v2rayNG/1.9.16", "HiddifyNext/2.5.7", "Happ/3.0.0"]
+        var lastText = ""
+        var lastCode = 0
+        for ua in userAgents {
+            var req = URLRequest(url: url, timeoutInterval: 15)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.setValue(ua, forHTTPHeaderField: "User-Agent")
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            lastCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            lastText = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+            guard (200...299).contains(lastCode) else { continue }
+            let head = lastText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200).lowercased()
+            if !head.hasPrefix("<!doctype") && !head.hasPrefix("<html") {
+                break
+            }
+        }
+        let elapsed = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+        return (lastText, elapsed, lastCode)
+    }
+
     private func performFetch() async {
         let enabled = sources.filter(\.isEnabled)
         guard !enabled.isEmpty else {
@@ -163,7 +187,6 @@ final class AppStore: ObservableObject {
         for i in sources.indices where sources[i].isEnabled {
             if Task.isCancelled { break }
             let src = sources[i]
-            let start = CFAbsoluteTimeGetCurrent()
             sources[i].lastStatus = "Loading..."
 
             guard let url = URL(string: src.url) else {
@@ -172,17 +195,12 @@ final class AppStore: ObservableObject {
             }
 
             do {
-                var req = URLRequest(url: url, timeoutInterval: 15)
-                req.cachePolicy = .reloadIgnoringLocalCacheData
-                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                let elapsed = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
-                guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                let (text, elapsed, statusCode) = try await fetchSubscriptionBody(from: url)
+                guard (200...299).contains(statusCode) else {
                     sources[i].lastStatus = "HTTP error"
                     sources[i].lastLatencyMs = elapsed
                     continue
                 }
-                let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
                 let uris = ConfigParser.extractURIs(from: text)
                 var accepted = 0
                 for uri in uris {
@@ -236,17 +254,12 @@ final class AppStore: ObservableObject {
             showToast("Invalid URL")
             return
         }
-        let start = CFAbsoluteTimeGetCurrent()
         if let idx = sources.firstIndex(where: { $0.id == src.id }) {
             sources[idx].lastStatus = "Loading..."
         }
         do {
-            var req = URLRequest(url: url, timeoutInterval: 15)
-            req.cachePolicy = .reloadIgnoringLocalCacheData
-            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            let elapsed = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let (text, elapsed, statusCode) = try await fetchSubscriptionBody(from: url)
+            guard (200...299).contains(statusCode) else {
                 if let idx = sources.firstIndex(where: { $0.id == src.id }) {
                     sources[idx].lastStatus = "HTTP error"
                     sources[idx].lastLatencyMs = elapsed
@@ -255,7 +268,6 @@ final class AppStore: ObservableObject {
                 showToast("Subscription returned HTTP error")
                 return
             }
-            let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
             let uris = ConfigParser.extractURIs(from: text)
             var merged: [ProxyNode] = []
             var seenIDs = Set<String>()

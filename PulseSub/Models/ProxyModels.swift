@@ -311,6 +311,14 @@ struct SubscriptionSource: Identifiable, Codable, Hashable {
             category: "VLESS",
             isEnabled: false,
             isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "quorconnect-main",
+            name: "QuorConnect · Mixed",
+            url: "https://quorteam.vspboost.ru/NsZSny/QuorConnect",
+            category: "VLESS",
+            isEnabled: true,
+            isBuiltIn: true
         )
     ]
 }
