@@ -29,7 +29,7 @@ actor GeoService {
 
     func fetchPublicIPInfo() async -> String {
         guard let url = URL(string: "https://ipwho.is/") else { return "Unavailable" }
-        var req = URLRequest(url: url, timeoutInterval: 5.0)
+        let req = URLRequest(url: url, timeoutInterval: 5.0)
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200,

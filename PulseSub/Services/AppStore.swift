@@ -325,13 +325,14 @@ final class AppStore: ObservableObject {
             : nil
         let protectReality = spoof.protectReality
 
+        let nodeSnapshot = nodes
         await withTaskGroup(of: (Int, NetworkProbeEngine.ProbeOutcome).self) { group in
             var nextPos = 0
-            func submitNext() {
+            @MainActor func submitNext() {
                 guard nextPos < indices.count, !Task.isCancelled else { return }
                 let idx = indices[nextPos]
                 nextPos += 1
-                let node = nodes[idx]
+                let node = nodeSnapshot[idx]
                 let overrideSNI: String?
                 if let s = activeSpoofSNI, !(node.security == .reality && protectReality) {
                     overrideSNI = s
