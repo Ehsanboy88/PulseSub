@@ -50,6 +50,8 @@ final class NetworkMonitor: ObservableObject {
 enum NetworkProbeEngine {
     struct ProbeOutcome: Sendable {
         let status: ProbeStatus
+        let isReal: Bool?
+        let realLatencyMs: Int?
         let latencyMs: Int?
         let tlsLatencyMs: Int?
         let jitterMs: Int?
@@ -64,26 +66,34 @@ enum NetworkProbeEngine {
         tlsMs: Int?,
         jitterMs: Int?,
         wsVerified: Bool?,
-        isReality: Bool
+        isReality: Bool,
+        realVerified: Bool? = nil,
+        realMs: Int? = nil
     ) -> Int? {
+        if realVerified == true, let r = realMs {
+            var s = 100 - min(45, r / 35)
+            if let j = jitterMs { s -= min(10, j / 20) }
+            if isReality { s += 6 }
+            return max(60, min(100, s))
+        }
         guard status.isAlive, let tcp = tcpMs else { return nil }
-        var score = 100
+        var score = 55
         // Latency penalty
-        score -= min(45, tcp / 14)
+        score -= min(28, tcp / 18)
         if let tls = tlsMs {
-            score -= min(22, tls / 45)
+            score -= min(12, tls / 60)
         } else if status == .tcpOK {
-            score -= 18
+            score -= 16
         }
         // Jitter penalty
         if let j = jitterMs {
-            score -= min(18, j / 12)
+            score -= min(10, j / 15)
         }
-        // Protocol / deep-probe bonuses
-        if isReality { score += 10 }
-        if wsVerified == true { score += 12 }
-        if wsVerified == false { score -= 24 }
-        return max(1, min(100, score))
+        // Strict protocol / deep-probe adjustments (unverified never beats real Xray pass!)
+        if isReality { score += 5 }
+        if wsVerified == true { score += 16 }
+        if wsVerified == false { score -= 28 }
+        return max(1, min(59, score))
     }
 
     static func probeNode(
@@ -95,7 +105,7 @@ enum NetworkProbeEngine {
         overrideSNI: String? = nil
     ) async -> ProbeOutcome {
         if node.proto.isUDPOnly {
-            return ProbeOutcome(status: .udpReady, latencyMs: nil, tlsLatencyMs: nil, jitterMs: nil, wsVerified: nil, qualityScore: nil, testedSNI: nil)
+            return ProbeOutcome(status: .udpReady, isReal: nil, realLatencyMs: nil, latencyMs: nil, tlsLatencyMs: nil, jitterMs: nil, wsVerified: nil, qualityScore: nil, testedSNI: nil)
         }
 
         let targetSNI: String? = {
@@ -111,14 +121,14 @@ enum NetworkProbeEngine {
         // Pass 1: TCP handshake RTT
         let tcp1 = await tcpConnect(host: node.host, port: node.port, timeout: timeout)
         guard case .success(let tcpMs1) = tcp1 else {
-            return ProbeOutcome(status: failureStatus(tcp1), latencyMs: nil, tlsLatencyMs: nil, jitterMs: nil, wsVerified: nil, qualityScore: nil, testedSNI: targetSNI)
+            return ProbeOutcome(status: failureStatus(tcp1), isReal: nil, realLatencyMs: nil, latencyMs: nil, tlsLatencyMs: nil, jitterMs: nil, wsVerified: nil, qualityScore: nil, testedSNI: targetSNI)
         }
 
         var finalTCP = tcpMs1
         var jitter: Int? = nil
         if doublePass {
             if Task.isCancelled {
-                return ProbeOutcome(status: .timeout, latencyMs: nil, tlsLatencyMs: nil, jitterMs: nil, wsVerified: nil, qualityScore: nil, testedSNI: targetSNI)
+                return ProbeOutcome(status: .timeout, isReal: nil, realLatencyMs: nil, latencyMs: nil, tlsLatencyMs: nil, jitterMs: nil, wsVerified: nil, qualityScore: nil, testedSNI: targetSNI)
             }
             let tcp2 = await tcpConnect(host: node.host, port: node.port, timeout: timeout)
             if case .success(let tcpMs2) = tcp2 {
@@ -127,7 +137,7 @@ enum NetworkProbeEngine {
             }
         }
 
-        // Pass 2: Optional TLS / SNI ClientHello handshake probe (+ deep WS upgrade verification)
+        // Pass 2: Optional TLS / SNI ClientHello handshake probe (+ strict WS 101 upgrade verification)
         if shouldTLS, let sni = targetSNI, !sni.isEmpty {
             if shouldWS {
                 let wsHost = node.hostHeader.isEmpty ? sni : node.hostHeader
@@ -136,15 +146,15 @@ enum NetworkProbeEngine {
                 switch res {
                 case .verified(let tlsMs):
                     let sc = computeScore(status: .tlsOK, tcpMs: finalTCP, tlsMs: tlsMs, jitterMs: jitter, wsVerified: true, isReality: false)
-                    return ProbeOutcome(status: .tlsOK, latencyMs: finalTCP, tlsLatencyMs: tlsMs, jitterMs: jitter, wsVerified: true, qualityScore: sc, testedSNI: sni)
+                    return ProbeOutcome(status: .tlsOK, isReal: nil, realLatencyMs: nil, latencyMs: finalTCP, tlsLatencyMs: tlsMs, jitterMs: jitter, wsVerified: true, qualityScore: sc, testedSNI: sni)
                 case .tlsOnly(let tlsMs):
-                    let sc = computeScore(status: .tlsOK, tcpMs: finalTCP, tlsMs: tlsMs, jitterMs: jitter, wsVerified: false, isReality: false)
-                    return ProbeOutcome(status: .tlsOK, latencyMs: finalTCP, tlsLatencyMs: tlsMs, jitterMs: jitter, wsVerified: false, qualityScore: sc, testedSNI: sni)
+                    let sc = computeScore(status: .tcpOK, tcpMs: finalTCP, tlsMs: tlsMs, jitterMs: jitter, wsVerified: false, isReality: false)
+                    return ProbeOutcome(status: .tcpOK, isReal: nil, realLatencyMs: nil, latencyMs: finalTCP, tlsLatencyMs: tlsMs, jitterMs: jitter, wsVerified: false, qualityScore: sc, testedSNI: sni)
                 case .reset:
-                    return ProbeOutcome(status: .reset, latencyMs: finalTCP, tlsLatencyMs: nil, jitterMs: jitter, wsVerified: false, qualityScore: nil, testedSNI: sni)
+                    return ProbeOutcome(status: .reset, isReal: nil, realLatencyMs: nil, latencyMs: finalTCP, tlsLatencyMs: nil, jitterMs: jitter, wsVerified: false, qualityScore: nil, testedSNI: sni)
                 case .failed:
                     let sc = computeScore(status: .tcpOK, tcpMs: finalTCP, tlsMs: nil, jitterMs: jitter, wsVerified: false, isReality: false)
-                    return ProbeOutcome(status: .tcpOK, latencyMs: finalTCP, tlsLatencyMs: nil, jitterMs: jitter, wsVerified: false, qualityScore: sc, testedSNI: sni)
+                    return ProbeOutcome(status: .tcpOK, isReal: nil, realLatencyMs: nil, latencyMs: finalTCP, tlsLatencyMs: nil, jitterMs: jitter, wsVerified: false, qualityScore: sc, testedSNI: sni)
                 }
             }
 
@@ -152,18 +162,18 @@ enum NetworkProbeEngine {
             switch tlsResult {
             case .success(let tlsMs):
                 let sc = computeScore(status: .tlsOK, tcpMs: finalTCP, tlsMs: tlsMs, jitterMs: jitter, wsVerified: nil, isReality: node.security == .reality)
-                return ProbeOutcome(status: .tlsOK, latencyMs: finalTCP, tlsLatencyMs: tlsMs, jitterMs: jitter, wsVerified: nil, qualityScore: sc, testedSNI: sni)
+                return ProbeOutcome(status: .tlsOK, isReal: nil, realLatencyMs: nil, latencyMs: finalTCP, tlsLatencyMs: tlsMs, jitterMs: jitter, wsVerified: nil, qualityScore: sc, testedSNI: sni)
             case .failure(let kind):
                 if kind == .reset {
-                    return ProbeOutcome(status: .reset, latencyMs: finalTCP, tlsLatencyMs: nil, jitterMs: jitter, wsVerified: nil, qualityScore: nil, testedSNI: sni)
+                    return ProbeOutcome(status: .reset, isReal: nil, realLatencyMs: nil, latencyMs: finalTCP, tlsLatencyMs: nil, jitterMs: jitter, wsVerified: nil, qualityScore: nil, testedSNI: sni)
                 }
                 let sc = computeScore(status: .tcpOK, tcpMs: finalTCP, tlsMs: nil, jitterMs: jitter, wsVerified: nil, isReality: node.security == .reality)
-                return ProbeOutcome(status: .tcpOK, latencyMs: finalTCP, tlsLatencyMs: nil, jitterMs: jitter, wsVerified: nil, qualityScore: sc, testedSNI: sni)
+                return ProbeOutcome(status: .tcpOK, isReal: nil, realLatencyMs: nil, latencyMs: finalTCP, tlsLatencyMs: nil, jitterMs: jitter, wsVerified: nil, qualityScore: sc, testedSNI: sni)
             }
         }
 
         let sc = computeScore(status: .tcpOK, tcpMs: finalTCP, tlsMs: nil, jitterMs: jitter, wsVerified: nil, isReality: node.security == .reality)
-        return ProbeOutcome(status: .tcpOK, latencyMs: finalTCP, tlsLatencyMs: nil, jitterMs: jitter, wsVerified: nil, qualityScore: sc, testedSNI: targetSNI)
+        return ProbeOutcome(status: .tcpOK, isReal: nil, realLatencyMs: nil, latencyMs: finalTCP, tlsLatencyMs: nil, jitterMs: jitter, wsVerified: nil, qualityScore: sc, testedSNI: targetSNI)
     }
 
     static func probeCleanCFIP(_ ip: String, sni: String = "speed.cloudflare.com", timeout: Double = 2.6) async -> (ProbeStatus, Int?) {
@@ -244,10 +254,12 @@ enum NetworkProbeEngine {
                                 timer.cancel()
                                 conn.cancel()
                                 if let data, let resp = String(data: data, encoding: .utf8), resp.hasPrefix("HTTP/") {
+                                    let statusLine = resp.components(separatedBy: "\r\n").first ?? ""
                                     let head = resp.prefix(200).lowercased()
-                                    // Accept standard WS / CDN edge HTTP codes; reject obvious ISP block pages
                                     let isBlockPage = head.contains("peyvandha") || head.contains("10.10.34.") || head.contains("blocked")
-                                    if !isBlockPage && (resp.contains(" 101 ") || resp.contains(" 400 ") || resp.contains(" 403 ") || resp.contains(" 404 ") || resp.contains(" 426 ") || resp.contains(" 200 ")) {
+                                    // STRICT check: ONLY HTTP 101 Switching Protocols proves a live WebSocket proxy endpoint!
+                                    // 400/403/404/200/521/522 are dead workers, expired accounts, or generic web pages.
+                                    if !isBlockPage && statusLine.contains(" 101 ") {
                                         continuation.resume(returning: .verified(tlsElapsed))
                                         return
                                     }

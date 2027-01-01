@@ -10,12 +10,18 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1"
-    MARKETING_VERSION: "1.1.0"
-    CURRENT_PROJECT_VERSION: "5"
+    MARKETING_VERSION: "2.0.0"
+    CURRENT_PROJECT_VERSION: "6"
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_IDENTITY: ""
     ENABLE_BITCODE: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+packages:
+  CoreXray-Swift:
+    url: https://github.com/amirsaam/CoreXray-Swift.git
+    exactVersion: 261222.2.1
 
 targets:
   PulseSub:
@@ -24,6 +30,9 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: PulseSub
+    dependencies:
+      - package: CoreXray-Swift
+        product: CoreXray
     info:
       path: PulseSub/Info.plist
       properties:

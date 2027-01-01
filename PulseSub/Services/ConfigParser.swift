@@ -492,7 +492,7 @@ enum ConfigParser {
         }
     }
 
-    // MARK: - Hiddify / sing-box JSON Export (with TLS Fragment + DNS)
+    // MARK: - Hiddify / sing-box 1.12+ JSON Export (Strict Modern Schema)
 
     static func exportSingBoxJSON(nodes: [ProxyNode], profile: SpoofProfile) -> String {
         let effective = nodes.map { applySpoof(to: $0, profile: profile) }
@@ -500,7 +500,7 @@ enum ConfigParser {
         var tags: [String] = []
 
         for (idx, n) in effective.enumerated() {
-            let tag = "\(n.flag) \(n.countryCode) #\(idx + 1) \(n.proto.rawValue)"
+            let tag = "\(n.countryCode)-\(idx + 1)-\(n.proto.rawValue)"
             guard let ob = singBoxOutbound(for: n, tag: tag, profile: profile) else { continue }
             outbounds.append(ob)
             tags.append(tag)
@@ -509,33 +509,44 @@ enum ConfigParser {
         let selector: [String: Any] = [
             "type": "selector",
             "tag": "PulseSub Auto",
-            "outbounds": ["Auto Fastest"] + tags + ["direct"]
+            "outbounds": tags.isEmpty ? ["direct"] : (["Auto Fastest"] + tags + ["direct"])
         ]
         let urltest: [String: Any] = [
             "type": "urltest",
             "tag": "Auto Fastest",
-            "outbounds": tags,
+            "outbounds": tags.isEmpty ? ["direct"] : tags,
             "url": "https://www.gstatic.com/generate_204",
             "interval": "3m",
             "tolerance": 50
         ]
         let allOutbounds: [[String: Any]] = [selector, urltest] + outbounds + [
-            ["type": "direct", "tag": "direct"],
-            ["type": "block", "tag": "block"],
-            ["type": "dns", "tag": "dns-out"]
+            ["type": "direct", "tag": "direct"]
         ]
 
-        let dnsAddr = profile.remoteDNS.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Parse DoH server safely into modern sing-box 1.12+ typed DNS format
+        let rawDNS = profile.remoteDNS.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dohURL = URL(string: rawDNS.isEmpty ? "https://1.1.1.1/dns-query" : rawDNS)
+        let dnsHost = dohURL?.host ?? "1.1.1.1"
+        let dnsPath = (dohURL?.path.isEmpty == false ? dohURL!.path : "/dns-query")
+
         let config: [String: Any] = [
             "log": ["level": "warn", "timestamp": true],
             "dns": [
                 "servers": [
-                    ["tag": "remote", "address": dnsAddr.isEmpty ? "https://1.1.1.1/dns-query" : dnsAddr, "detour": "PulseSub Auto"],
-                    ["tag": "local", "address": "178.22.122.100", "detour": "direct"]
-                ],
-                "rules": [
-                    ["outbound": "any", "server": "local"],
-                    ["geosite": "ir", "server": "local"]
+                    [
+                        "type": "https",
+                        "tag": "remote",
+                        "server": dnsHost,
+                        "server_port": 443,
+                        "path": dnsPath,
+                        "detour": "PulseSub Auto"
+                    ],
+                    [
+                        "type": "udp",
+                        "tag": "local",
+                        "server": "178.22.122.100",
+                        "server_port": 53
+                    ]
                 ],
                 "final": "remote"
             ],
@@ -543,22 +554,22 @@ enum ConfigParser {
                 [
                     "type": "tun",
                     "tag": "tun-in",
-                    "inet4_address": "172.19.0.1/30",
+                    "address": ["172.19.0.1/30"],
                     "auto_route": true,
                     "strict_route": true,
-                    "stack": "mixed",
-                    "sniff": true
+                    "stack": "mixed"
                 ]
             ],
             "outbounds": allOutbounds,
             "route": [
                 "rules": [
-                    ["protocol": "dns", "outbound": "dns-out"],
-                    ["geoip": ["ir", "private"], "outbound": "direct"],
-                    ["geosite": "ir", "outbound": "direct"]
+                    ["action": "sniff"],
+                    ["protocol": "dns", "action": "hijack-dns"],
+                    ["ip_is_private": true, "outbound": "direct"]
                 ],
                 "final": "PulseSub Auto",
-                "auto_detect_interface": true
+                "auto_detect_interface": true,
+                "default_domain_resolver": "local"
             ]
         ]
 
@@ -658,11 +669,8 @@ enum ConfigParser {
                 "short_id": n.shortId
             ]
         } else if profile.fragmentEnabled {
-            tls["fragment"] = [
-                "enabled": true,
-                "size": profile.fragmentLength,
-                "sleep": profile.fragmentInterval
-            ]
+            // sing-box 1.12+ expects boolean `fragment` (not legacy object `{enabled,size,sleep}`)
+            tls["fragment"] = true
         }
         return tls
     }
@@ -772,7 +780,30 @@ enum ConfigParser {
                 if n.security != .none {
                     lines.append("    tls: true")
                     lines.append("    servername: \"\(yamlEsc(n.effectiveSNI))\"")
+                    if n.allowInsecure { lines.append("    skip-cert-verify: true") }
                 }
+                if n.transport == "ws" {
+                    lines.append("    network: ws")
+                    lines.append("    ws-opts:")
+                    lines.append("      path: \"\(yamlEsc(n.path.isEmpty ? "/" : n.path))\"")
+                    if !n.hostHeader.isEmpty {
+                        lines.append("      headers:")
+                        lines.append("        Host: \"\(yamlEsc(n.hostHeader))\"")
+                    }
+                } else if n.transport == "grpc" && !n.path.isEmpty {
+                    lines.append("    network: grpc")
+                    lines.append("    grpc-opts:")
+                    lines.append("      grpc-service-name: \"\(yamlEsc(n.path))\"")
+                }
+            case .hysteria2:
+                names.append(safeName)
+                lines.append("  - name: \"\(safeName)\"")
+                lines.append("    type: hysteria2")
+                lines.append("    server: \"\(yamlEsc(n.host))\"")
+                lines.append("    port: \(n.port)")
+                lines.append("    password: \"\(yamlEsc(n.credential))\"")
+                lines.append("    sni: \"\(yamlEsc(n.effectiveSNI))\"")
+                lines.append("    skip-cert-verify: \(n.allowInsecure ? "true" : "false")")
             default:
                 continue
             }
@@ -808,8 +839,7 @@ enum ConfigParser {
                 if (obj["host"] as? String ?? "").isEmpty { obj["host"] = oldHost }
                 obj["add"] = clean
                 if let reData = try? JSONSerialization.data(withJSONObject: obj) {
-                    let suffix = frag.isEmpty ? "" : "#\(frag)"
-                    copy.rawURI = "vmess://\(reData.base64EncodedString())\(suffix)"
+                    copy.rawURI = "vmess://\(reData.base64EncodedString())"
                 }
             }
             return copy
@@ -826,9 +856,11 @@ enum ConfigParser {
             }
             comps.queryItems = q
             comps.host = clean
+            if !frag.isEmpty {
+                comps.fragment = frag
+            }
             if let rebuilt = comps.string {
-                let suffix = frag.isEmpty ? "" : "#\(frag)"
-                copy.rawURI = rebuilt + suffix
+                copy.rawURI = rebuilt
             }
         }
         return copy

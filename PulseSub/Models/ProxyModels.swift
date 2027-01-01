@@ -112,10 +112,14 @@ struct ProxyNode: Identifiable, Codable, Hashable {
     var wsVerified: Bool? = nil
     var qualityScore: Int? = nil
     var realCountryVerified: Bool? = nil
+    var realVerified: Bool? = nil
+    var realLatencyMs: Int? = nil
+    var realFailReason: String? = nil
     var lastTestedAt: Date? = nil
     var lastTestedSNI: String? = nil
 
     var isGeoVerified: Bool { realCountryVerified == true }
+    var isRealWorking: Bool { realVerified == true }
 
     var dedupKey: String {
         "\(proto.rawValue)|\(host.lowercased())|\(port)|\(effectiveSNI.lowercased())"
@@ -655,10 +659,15 @@ struct ScanSettings: Codable, Hashable {
     var tlsHandshakeProbe: Bool = true
     var deepWSProbe: Bool = true
     var autoGeoEnrich: Bool = true
+    var realXrayProbe: Bool? = true
+    var realXrayMaxCandidates: Int? = 60
     var hideUnencrypted: Bool = true
     var hideIRDomains: Bool = true
     var hidePostQuantum: Bool = true
     var preferredClient: String = VPNClientApp.hiddify.rawValue
+
+    var isRealXrayEnabled: Bool { realXrayProbe ?? true }
+    var xrayMaxCandidates: Int { realXrayMaxCandidates ?? 60 }
 }
 
 struct CleanIPResult: Identifiable, Codable, Hashable {

@@ -154,6 +154,30 @@ struct ToolboxView: View {
                 .tint(GlassPalette.cyan)
             }
 
+            Toggle("Real Xray-core Tunnel Test (generate_204)", isOn: Binding(
+                get: { store.settings.isRealXrayEnabled },
+                set: { store.settings.realXrayProbe = $0; store.saveSettings() }
+            ))
+            .font(.caption)
+            .tint(GlassPalette.emerald)
+
+            if store.settings.isRealXrayEnabled {
+                HStack {
+                    Text("Xray Real Test Limit")
+                        .font(.caption)
+                    Spacer()
+                    Picker("Xray Limit", selection: Binding(
+                        get: { store.settings.xrayMaxCandidates },
+                        set: { store.settings.realXrayMaxCandidates = $0; store.saveSettings() }
+                    )) {
+                        ForEach([25, 40, 60, 100], id: \.self) { v in
+                            Text("\(v)").tag(v)
+                        }
+                    }
+                    .tint(GlassPalette.emerald)
+                }
+            }
+
             Toggle("TLS / SNI Handshake Verification", isOn: Binding(
                 get: { store.settings.tlsHandshakeProbe },
                 set: { store.settings.tlsHandshakeProbe = $0; store.saveSettings() }

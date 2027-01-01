@@ -60,10 +60,14 @@ struct NodeCardView: View {
                     Spacer(minLength: 6)
 
                     VStack(alignment: .trailing, spacing: 3) {
-                        if let ms = node.latencyMs {
-                            Text("\(ms) ms")
+                        if let rMs = node.realLatencyMs, node.realVerified == true {
+                            Text("\(rMs) ms")
                                 .font(.system(size: 15, weight: .bold, design: .rounded))
-                                .foregroundStyle(GlassPalette.latencyColor(ms))
+                                .foregroundStyle(GlassPalette.latencyColor(rMs))
+                        } else if let ms = node.latencyMs {
+                            Text("\(ms) ms")
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .foregroundStyle(node.realVerified == false ? GlassPalette.rose.opacity(0.85) : GlassPalette.cyan.opacity(0.8))
                         } else if node.status == .testing {
                             ProgressView()
                                 .scaleEffect(0.75)
@@ -85,8 +89,14 @@ struct NodeCardView: View {
                     if !node.transport.isEmpty {
                         ChipView(text: node.transport.uppercased(), color: .white.opacity(0.75))
                     }
-                    if node.wsVerified == true {
-                        ChipView(text: "WS✓", color: GlassPalette.emerald)
+                    if node.realVerified == true {
+                        ChipView(text: "XRAY✓", color: GlassPalette.emerald)
+                    } else if node.realVerified == false {
+                        ChipView(text: "XRAY✕", color: GlassPalette.rose)
+                    } else if node.wsVerified == true {
+                        ChipView(text: "WS 101", color: GlassPalette.cyan)
+                    } else if node.wsVerified == false {
+                        ChipView(text: "NO 101", color: GlassPalette.amber)
                     }
                     if let sc = node.qualityScore {
                         ChipView(text: "\(sc)PT", color: sc >= 75 ? GlassPalette.emerald : (sc >= 50 ? GlassPalette.amber : GlassPalette.rose))
@@ -126,31 +136,41 @@ struct NodeCardView: View {
 
     @ViewBuilder
     private var statusPill: some View {
-        switch node.status {
-        case .tlsOK:
-            Text("TLS OK")
+        if node.realVerified == true {
+            Text("REAL OK")
                 .font(.system(size: 9.5, weight: .bold, design: .rounded))
                 .foregroundStyle(GlassPalette.emerald)
-        case .tcpOK:
-            Text("TCP OK")
-                .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                .foregroundStyle(GlassPalette.cyan)
-        case .udpReady:
-            Text("UDP")
-                .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                .foregroundStyle(GlassPalette.violet)
-        case .reset:
-            Text("RESET")
-                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+        } else if node.realVerified == false {
+            Text("DEAD TUNNEL")
+                .font(.system(size: 9, weight: .bold, design: .rounded))
                 .foregroundStyle(GlassPalette.rose)
-        case .timeout:
-            Text("TIMEOUT")
-                .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                .foregroundStyle(GlassPalette.amber)
-        default:
-            Text(node.status.rawValue.uppercased())
-                .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                .foregroundStyle(.secondary)
+        } else {
+            switch node.status {
+            case .tlsOK:
+                Text("TLS ONLY")
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(GlassPalette.cyan)
+            case .tcpOK:
+                Text("TCP ONLY")
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(GlassPalette.amber)
+            case .udpReady:
+                Text("UDP")
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(GlassPalette.violet)
+            case .reset:
+                Text("RESET")
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(GlassPalette.rose)
+            case .timeout:
+                Text("TIMEOUT")
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(GlassPalette.amber)
+            default:
+                Text(node.status.rawValue.uppercased())
+                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

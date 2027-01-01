@@ -16,6 +16,7 @@ final class AppStore: ObservableObject {
 
     @Published var isFetching = false
     @Published var isScanning = false
+    @Published var isVerifyingXray = false
     @Published var isTestingSNIs = false
     @Published var isTestingDNS = false
     @Published var scanProgress: Double = 0
@@ -85,6 +86,18 @@ final class AppStore: ObservableObject {
         nodes.filter { $0.status.isAlive }
     }
 
+    var realVerifiedNodes: [ProxyNode] {
+        nodes.filter { $0.realVerified == true && $0.realLatencyMs != nil }
+    }
+
+    var realVerifiedCount: Int {
+        realVerifiedNodes.count
+    }
+
+    var realTestedCount: Int {
+        nodes.filter { $0.realVerified != nil }.count
+    }
+
     var tlsOKCount: Int {
         nodes.filter { $0.status == .tlsOK }.count
     }
@@ -99,8 +112,39 @@ final class AppStore: ObservableObject {
     }
 
     var topPicks: [ProxyNode] {
+        // When real Xray-core end-to-end tunnel verification ran, ONLY show nodes that genuinely passed
+        // `generate_204` through their actual encrypted proxy tunnel (sorted by REAL latency)!
+        let realWorking = realVerifiedNodes.sorted {
+            ($0.realLatencyMs ?? Int.max) < ($1.realLatencyMs ?? Int.max)
+        }
+        let targetCount = max(1, settings.topCount)
+
+        if !realWorking.isEmpty {
+            if !settings.diverseCountries {
+                return Array(realWorking.prefix(targetCount))
+            }
+            var usedCountries = Set<String>()
+            var result: [ProxyNode] = []
+            for n in realWorking where n.countryCode != "XX" && !usedCountries.contains(n.countryCode) {
+                usedCountries.insert(n.countryCode)
+                result.append(n)
+                if result.count >= targetCount { return result }
+            }
+            let pickedIDs = Set(result.map(\.id))
+            for n in realWorking where !pickedIDs.contains(n.id) {
+                result.append(n)
+                if result.count >= targetCount { break }
+            }
+            return result
+        }
+
+        // If Real Xray ran and 0 passed, do NOT lie with dead TCP pings!
+        if settings.isRealXrayEnabled && realTestedCount > 0 && !isScanning && !isVerifyingXray {
+            return []
+        }
+
         let sorted = nodes
-            .filter { $0.status.isAlive && $0.latencyMs != nil }
+            .filter { $0.status.isAlive && $0.latencyMs != nil && $0.realVerified != false }
             .sorted { a, b in
                 if a.status.sortRank != b.status.sortRank {
                     return a.status.sortRank < b.status.sortRank
@@ -113,7 +157,6 @@ final class AppStore: ObservableObject {
                 return (a.latencyMs ?? Int.max) < (b.latencyMs ?? Int.max)
             }
 
-        let targetCount = max(1, settings.topCount)
         if !settings.diverseCountries {
             return Array(sorted.prefix(targetCount))
         }
@@ -176,6 +219,7 @@ final class AppStore: ObservableObject {
     func cancelScan() {
         scanTask?.cancel()
         isScanning = false
+        isVerifyingXray = false
         isFetching = false
         statusLine = "Scan stopped"
         showToast("Scan stopped")
@@ -364,6 +408,9 @@ final class AppStore: ObservableObject {
             nodes[idx].jitterMs = nil
             nodes[idx].wsVerified = nil
             nodes[idx].qualityScore = nil
+            nodes[idx].realVerified = nil
+            nodes[idx].realLatencyMs = nil
+            nodes[idx].realFailReason = nil
         }
 
         scanTotal = indices.count
@@ -435,9 +482,74 @@ final class AppStore: ObservableObject {
         }
 
         isScanning = false
+
+        // Stage 2: REAL end-to-end Xray-core proxy tunnel verification (`generate_204`)
+        // Tests the EXACT exported config (including active SNI Spoof / Clean CF IP)
+        // so dead UUIDs, fake WS 403/404 pages, wrong REALITY keys, and DPI tarpits are 100% eliminated.
+        if !Task.isCancelled && settings.isRealXrayEnabled && !aliveNodes.isEmpty {
+            isVerifyingXray = true
+            let candidateCap = max(10, min(150, settings.xrayMaxCandidates))
+            let candidates = aliveNodes
+                .sorted { a, b in
+                    if a.status.sortRank != b.status.sortRank { return a.status.sortRank < b.status.sortRank }
+                    let sa = a.qualityScore ?? 0
+                    let sb = b.qualityScore ?? 0
+                    if sa != sb { return sa > sb }
+                    return (a.latencyMs ?? Int.max) < (b.latencyMs ?? Int.max)
+                }
+                .prefix(candidateCap)
+                .map { effectiveNode($0) }
+
+            let totalXray = candidates.count
+            var doneXray = 0
+            statusLine = "Stage 2 · Xray real test 0/\(totalXray)..."
+            scanTotal = totalXray
+            scanDone = 0
+            scanProgress = 0
+
+            var pos = 0
+            while pos < candidates.count && !Task.isCancelled {
+                let end = min(candidates.count, pos + 5)
+                let batch = Array(candidates[pos..<end])
+                pos = end
+
+                let results = await XrayRealProbeEngine.probeBatch(
+                    batch,
+                    timeoutSeconds: 6,
+                    testURL: XrayRealProbeEngine.defaultTestURL
+                )
+                if Task.isCancelled { break }
+                for r in results {
+                    if let idx = nodes.firstIndex(where: { $0.id == r.nodeID }) {
+                        nodes[idx].realVerified = r.succeeded
+                        nodes[idx].realLatencyMs = r.realLatencyMs
+                        nodes[idx].realFailReason = r.failureReason
+                        if r.succeeded {
+                            nodes[idx].qualityScore = NetworkProbeEngine.computeScore(
+                                status: nodes[idx].status,
+                                tcpMs: nodes[idx].latencyMs,
+                                tlsMs: nodes[idx].tlsLatencyMs,
+                                jitterMs: nodes[idx].jitterMs,
+                                wsVerified: nodes[idx].wsVerified,
+                                isReality: nodes[idx].security == .reality,
+                                realVerified: true,
+                                realMs: r.realLatencyMs
+                            )
+                        }
+                    }
+                }
+                doneXray += batch.count
+                scanDone = doneXray
+                scanProgress = Double(doneXray) / Double(max(1, totalXray))
+                statusLine = "Stage 2 · Xray real test \(doneXray)/\(totalXray) · \(realVerifiedCount) truly working"
+            }
+            isVerifyingXray = false
+        }
+
         let top = topPicks
         let alive = aliveNodes.count
         let tlsOK = tlsOKCount
+        let realOK = realVerifiedCount
 
         // Enrich real Geo-IP flags & country names for top picks (avoids fake repo tags)
         let geoTargets = settings.autoGeoEnrich ? Array(top.prefix(35)) : top.filter { $0.countryCode == "XX" }
@@ -452,13 +564,13 @@ final class AppStore: ObservableObject {
             }
         }
 
-        if !Task.isCancelled && alive > 0 {
+        if !Task.isCancelled && (realOK > 0 || (!settings.isRealXrayEnabled && alive > 0)) {
             let snap = ScanSnapshot(
                 id: UUID(),
                 date: Date(),
                 network: currentNetwork,
                 scannedCount: scanDone,
-                aliveCount: alive,
+                aliveCount: realOK > 0 ? realOK : alive,
                 tlsOKCount: tlsOK,
                 topNodes: Array(topPicks.prefix(20))
             )
@@ -466,7 +578,13 @@ final class AppStore: ObservableObject {
             if history.count > 20 { history = Array(history.prefix(20)) }
             saveHistory()
             syncLocalSubServer()
-            statusLine = "Done · \(alive) alive (\(tlsOK) TLS OK) on \(currentNetwork.rawValue)"
+            statusLine = settings.isRealXrayEnabled
+                ? "Done · \(realOK) real working (Xray generate_204) on \(currentNetwork.rawValue)"
+                : "Done · \(alive) alive (\(tlsOK) TLS OK) on \(currentNetwork.rawValue)"
+        } else if !Task.isCancelled && settings.isRealXrayEnabled && realOK == 0 {
+            syncLocalSubServer()
+            statusLine = "0/\(realTestedCount) passed real Xray test — try another source or Clean CF IP"
+            showToast("0 passed real Xray test")
             showToast("Found \(alive) working configs")
         } else if !Task.isCancelled {
             statusLine = "0 reachable in this batch. Try increasing timeout or sources."
@@ -972,7 +1090,9 @@ final class AppStore: ObservableObject {
     }
 
     func openHiddifyJSONDirectly() {
-        openTopSubscription(in: .hiddify, preferJSON: true)
+        // Use universal Base64 /sub URL so Hiddify / sing-box versions import cleanly without schema mismatches.
+        // Users who specifically want sing-box JSON can still select "Hiddify JSON" inside Sub Link & Apps.
+        openTopSubscription(in: .hiddify, preferJSON: false)
     }
 
     func openTopSubscription(in client: VPNClientApp, preferJSON: Bool = false) {

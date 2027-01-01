@@ -11,7 +11,7 @@ struct SubLinkSheet: View {
 
     private let endpoints: [(title: String, path: String, badge: String, color: Color)] = [
         ("Base64 Sub", "/sub", "XRAY", GlassPalette.emerald),
-        ("Hiddify JSON", "/hiddify.json", "FRAG", GlassPalette.violet),
+        ("Hiddify JSON", "/hiddify.json", "SB12", GlassPalette.violet),
         ("Clash YAML", "/clash.yaml", "META", GlassPalette.amber),
         ("Raw URIs", "/raw", "TXT", GlassPalette.cyan)
     ]
@@ -56,7 +56,7 @@ struct SubLinkSheet: View {
                                     .buttonStyle(.plain)
 
                                     Button("Add to Hiddify") {
-                                        store.openGistInClient(.hiddify, useJSON: true)
+                                        store.openGistInClient(.hiddify, useJSON: false)
                                     }
                                     .font(.caption2.weight(.bold))
                                     .frame(maxWidth: .infinity)
@@ -172,17 +172,17 @@ struct SubLinkSheet: View {
 
     private var directHiddifyButton: some View {
         Button {
-            store.openTopSubscription(in: .hiddify, preferJSON: true)
+            store.openTopSubscription(in: .hiddify, preferJSON: false)
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "bolt.shield.fill")
                     .font(.title3.weight(.bold))
                     .foregroundStyle(.white)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Add Directly to Hiddify (JSON)")
+                    Text("Add Directly to Hiddify (Sub Link)")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
-                    Text("Includes SNI Spoof, TLS Fragment & DoH DNS — no copy-paste")
+                    Text("Universal Base64 sub of Xray-verified nodes — zero schema errors")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.82))
                 }

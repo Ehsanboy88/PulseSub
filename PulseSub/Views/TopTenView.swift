@@ -80,7 +80,7 @@ struct TopTenView: View {
             HStack(spacing: 16) {
                 // Hiddify-style animated pulse ring CTA
                 Button {
-                    if store.isScanning || store.isFetching {
+                    if store.isScanning || store.isVerifyingXray || store.isFetching {
                         store.cancelScan()
                     } else {
                         store.fetchAndScan()
@@ -91,9 +91,9 @@ struct TopTenView: View {
                             .stroke(Color.white.opacity(0.10), lineWidth: 6)
                             .frame(width: 90, height: 90)
                         Circle()
-                            .trim(from: 0, to: store.isScanning ? max(0.06, store.scanProgress) : 1.0)
+                            .trim(from: 0, to: (store.isScanning || store.isVerifyingXray) ? max(0.06, store.scanProgress) : 1.0)
                             .stroke(
-                                store.isScanning || store.isFetching ? AnyShapeStyle(GlassPalette.accentGradient) : AnyShapeStyle(GlassPalette.emerald.opacity(0.75)),
+                                (store.isScanning || store.isVerifyingXray || store.isFetching) ? AnyShapeStyle(GlassPalette.accentGradient) : AnyShapeStyle(GlassPalette.emerald.opacity(0.75)),
                                 style: StrokeStyle(lineWidth: 6, lineCap: .round)
                             )
                             .frame(width: 90, height: 90)
@@ -103,7 +103,7 @@ struct TopTenView: View {
                         Circle()
                             .fill(
                                 LinearGradient(
-                                    colors: (store.isScanning || store.isFetching)
+                                    colors: (store.isScanning || store.isVerifyingXray || store.isFetching)
                                         ? [GlassPalette.rose.opacity(0.85), GlassPalette.violet.opacity(0.85)]
                                         : [GlassPalette.emerald.opacity(0.9), GlassPalette.cyan.opacity(0.85)],
                                     startPoint: .topLeading,
@@ -113,10 +113,10 @@ struct TopTenView: View {
                             .frame(width: 72, height: 72)
 
                         VStack(spacing: 2) {
-                            Image(systemName: (store.isScanning || store.isFetching) ? "stop.fill" : "bolt.fill")
+                            Image(systemName: (store.isScanning || store.isVerifyingXray || store.isFetching) ? "stop.fill" : "bolt.fill")
                                 .font(.system(size: 20, weight: .bold))
                                 .foregroundStyle(.black)
-                            Text((store.isScanning || store.isFetching) ? "STOP" : "SCAN")
+                            Text((store.isScanning || store.isVerifyingXray || store.isFetching) ? "STOP" : "SCAN")
                                 .font(.system(size: 10, weight: .heavy, design: .rounded))
                                 .foregroundStyle(.black)
                         }
@@ -125,7 +125,7 @@ struct TopTenView: View {
                 .buttonStyle(.plain)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(store.isFetching ? "Syncing GitHub Feeds" : (store.isScanning ? "Probing Your Network" : "Live Network Scanner"))
+                    Text(store.isFetching ? "Syncing Sources" : (store.isVerifyingXray ? "Xray Real Test" : (store.isScanning ? "Stage 1 Pre-Filter" : "Xray Real Scanner")))
                         .font(.headline)
                         .foregroundStyle(.white)
                     Text(store.statusLine)
@@ -135,8 +135,8 @@ struct TopTenView: View {
 
                     HStack(spacing: 8) {
                         statMini(label: "POOL", value: "\(store.nodes.count)", color: .white)
-                        statMini(label: "ALIVE", value: "\(store.aliveNodes.count)", color: GlassPalette.cyan)
-                        statMini(label: "TLS OK", value: "\(store.tlsOKCount)", color: GlassPalette.emerald)
+                        statMini(label: "TCP/TLS", value: "\(store.aliveNodes.count)", color: GlassPalette.cyan)
+                        statMini(label: "XRAY OK", value: "\(store.realVerifiedCount)", color: GlassPalette.emerald)
                     }
                 }
                 Spacer(minLength: 0)
