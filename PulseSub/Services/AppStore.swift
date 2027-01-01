@@ -687,7 +687,18 @@ final class AppStore: ObservableObject {
         if let data = d.data(forKey: Keys.sources),
            let decoded = try? JSONDecoder().decode([SubscriptionSource].self, from: data),
            !decoded.isEmpty {
-            sources = decoded
+            var merged = decoded
+            let existingIDs = Set(merged.map(\.id))
+            let existingURLs = Set(merged.map(\.url))
+            var addedNew = false
+            for def in SubscriptionSource.defaults {
+                if !existingIDs.contains(def.id) && !existingURLs.contains(def.url) {
+                    merged.append(def)
+                    addedNew = true
+                }
+            }
+            sources = merged
+            if addedNew { saveSources() }
         }
         if let data = d.data(forKey: Keys.favorites),
            let decoded = try? JSONDecoder().decode([ProxyNode].self, from: data) {

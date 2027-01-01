@@ -230,6 +230,87 @@ struct SubscriptionSource: Identifiable, Codable, Hashable {
             category: "Mixed",
             isEnabled: false,
             isBuiltIn: true
+        ),
+        // wbnetpremium/wbnet-sub
+        SubscriptionSource(
+            id: "wbnet-radar",
+            name: "wbnet · Radar",
+            url: "https://raw.githubusercontent.com/wbnetpremium/wbnet-sub/main/radar.txt",
+            category: "VLESS",
+            isEnabled: true,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "wbnet-sub1",
+            name: "wbnet · Sub 1",
+            url: "https://raw.githubusercontent.com/wbnetpremium/wbnet-sub/main/sub1.txt",
+            category: "VLESS",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "wbnet-sub2",
+            name: "wbnet · Sub 2",
+            url: "https://raw.githubusercontent.com/wbnetpremium/wbnet-sub/main/sub2.txt",
+            category: "VLESS",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "wbnet-sub",
+            name: "wbnet · All VLESS",
+            url: "https://raw.githubusercontent.com/wbnetpremium/wbnet-sub/main/sub.txt",
+            category: "Large",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "wbnet-ws-grpc",
+            name: "wbnet · WS / gRPC",
+            url: "https://raw.githubusercontent.com/wbnetpremium/wbnet-sub/main/ws-grpc.txt",
+            category: "VLESS",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "wbnet-vmess",
+            name: "wbnet · VMess",
+            url: "https://raw.githubusercontent.com/wbnetpremium/wbnet-sub/main/vmess.txt",
+            category: "VMess",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "wbnet-trojan-ss",
+            name: "wbnet · Trojan + SS",
+            url: "https://raw.githubusercontent.com/wbnetpremium/wbnet-sub/main/trojan-ss.txt",
+            category: "Mixed",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "wbnet-ss",
+            name: "wbnet · Shadowsocks",
+            url: "https://raw.githubusercontent.com/wbnetpremium/wbnet-sub/main/ss.txt",
+            category: "SS",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "wbnet-hy2",
+            name: "wbnet · Hysteria2",
+            url: "https://raw.githubusercontent.com/wbnetpremium/wbnet-sub/main/hysteria2.txt",
+            category: "Hy2",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "wbnet-ru",
+            name: "wbnet · RU",
+            url: "https://raw.githubusercontent.com/wbnetpremium/wbnet-sub/main/ru.txt",
+            category: "VLESS",
+            isEnabled: false,
+            isBuiltIn: true
         )
     ]
 }
