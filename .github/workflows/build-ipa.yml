@@ -1,0 +1,90 @@
+name: Build Unsigned PulseSub IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: Build configuration
+        required: true
+        default: Release
+        type: choice
+        options:
+          - Release
+          - Debug
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-pulsesub-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build PulseSub (.ipa)
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Check Xcode and install XcodeGen
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip"
+          unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/xcodegen/bin/xcodegen" "$RUNNER_TEMP/xcodegen/install.sh"
+          sudo "$RUNNER_TEMP/xcodegen/install.sh"
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          ls -la PulseSub.xcodeproj
+
+      - name: Build unsigned iOS app
+        run: |
+          set -euo pipefail
+          CONFIG="${{ github.event.inputs.configuration || 'Release' }}"
+          xcodebuild \
+            -project PulseSub.xcodeproj \
+            -scheme PulseSub \
+            -configuration "$CONFIG" \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          CONFIG="${{ github.event.inputs.configuration || 'Release' }}"
+          APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/${CONFIG}-iphoneos/PulseSub.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "App bundle not found at $APP_PATH"
+            find "$RUNNER_TEMP/DerivedData/Build/Products" -maxdepth 3
+            exit 1
+          fi
+          STAGE="$RUNNER_TEMP/ipa-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP_PATH" "$STAGE/Payload/"
+          mkdir -p "$RUNNER_TEMP/out"
+          (cd "$STAGE" && zip -qry "$RUNNER_TEMP/out/PulseSub-unsigned.ipa" Payload)
+          ls -lh "$RUNNER_TEMP/out/PulseSub-unsigned.ipa"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PulseSub-unsigned-ipa
+          path: ${{ runner.temp }}/out/PulseSub-unsigned.ipa
+          retention-days: 30
+          if-no-files-found: error
