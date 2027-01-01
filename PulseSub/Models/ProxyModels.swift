@@ -711,7 +711,7 @@ struct NetworkProfile: Identifiable, Codable, Hashable {
     var sni: String = ""
     var spoofEnabled: Bool = false
     var fragmentEnabled: Bool = true
-    var fragmentPackets: String = "tlshello"
+    var fragmentLength: String = "100-200"
     var cleanCFIP: String = ""
     var topCount: Int = 20
     var savedAt: Date? = nil

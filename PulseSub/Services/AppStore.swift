@@ -755,7 +755,7 @@ final class AppStore: ObservableObject {
         networkProfiles[idx].sni = spoof.sni
         networkProfiles[idx].spoofEnabled = spoof.enabled
         networkProfiles[idx].fragmentEnabled = spoof.fragmentEnabled
-        networkProfiles[idx].fragmentPackets = spoof.fragmentPackets
+        networkProfiles[idx].fragmentLength = spoof.fragmentLength
         networkProfiles[idx].cleanCFIP = activeCFIP
         networkProfiles[idx].topCount = settings.topCount
         networkProfiles[idx].savedAt = Date()
@@ -769,7 +769,7 @@ final class AppStore: ObservableObject {
         spoof.sni = p.sni
         spoof.enabled = p.spoofEnabled
         spoof.fragmentEnabled = p.fragmentEnabled
-        spoof.fragmentPackets = p.fragmentPackets
+        spoof.fragmentLength = p.fragmentLength
         activeCFIP = p.cleanCFIP
         settings.topCount = p.topCount
         UserDefaults.standard.set(activeCFIP, forKey: Keys.activeCFIP)
