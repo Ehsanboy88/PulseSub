@@ -7,26 +7,29 @@ enum ConfigParser {
         let trimmed = rawBody.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
-        var candidate = trimmed
         let knownPrefixes = ["vless://", "vmess://", "ss://", "trojan://", "hysteria2://", "hy2://", "tuic://"]
-        let lowerHead = candidate.prefix(200).lowercased()
-        let looksPlain = knownPrefixes.contains { lowerHead.contains($0) }
 
-        if !looksPlain, let decoded = decodeBase64Flexible(candidate) {
-            let decodedLower = decoded.prefix(200).lowercased()
-            if knownPrefixes.contains(where: { decodedLower.contains($0) }) {
-                candidate = decoded
-            }
+        func collectLines(_ text: String) -> [String] {
+            text
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { line in
+                    guard !line.isEmpty, !line.hasPrefix("#") else { return false }
+                    let low = line.lowercased()
+                    return knownPrefixes.contains { low.hasPrefix($0) }
+                }
         }
 
-        return candidate
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { line in
-                guard !line.isEmpty, !line.hasPrefix("#") else { return false }
-                let low = line.lowercased()
-                return knownPrefixes.contains { low.hasPrefix($0) }
-            }
+        // Check ALL non-comment lines first so files with long #profile-title headers (e.g. 0xRadikal) work!
+        let directLines = collectLines(trimmed)
+        if !directLines.isEmpty {
+            return directLines
+        }
+
+        if let decoded = decodeBase64Flexible(trimmed) {
+            return collectLines(decoded)
+        }
+        return []
     }
 
     static func decodeBase64Flexible(_ input: String) -> String? {
