@@ -41,6 +41,11 @@ struct NodeCardView: View {
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
+                            if node.isGeoVerified {
+                                Image(systemName: "checkmark.seal.fill")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(GlassPalette.emerald)
+                            }
                             if spoofActive && node.supportsTLSSpoof && node.security != .reality {
                                 ChipView(text: "SPOOF", color: GlassPalette.violet)
                             }
@@ -79,6 +84,12 @@ struct NodeCardView: View {
                     )
                     if !node.transport.isEmpty {
                         ChipView(text: node.transport.uppercased(), color: .white.opacity(0.75))
+                    }
+                    if node.wsVerified == true {
+                        ChipView(text: "WS✓", color: GlassPalette.emerald)
+                    }
+                    if let sc = node.qualityScore {
+                        ChipView(text: "\(sc)PT", color: sc >= 75 ? GlassPalette.emerald : (sc >= 50 ? GlassPalette.amber : GlassPalette.rose))
                     }
 
                     Spacer()

@@ -108,8 +108,22 @@ struct ProxyNode: Identifiable, Codable, Hashable {
     var status: ProbeStatus = .untested
     var latencyMs: Int? = nil
     var tlsLatencyMs: Int? = nil
+    var jitterMs: Int? = nil
+    var wsVerified: Bool? = nil
+    var qualityScore: Int? = nil
+    var realCountryVerified: Bool? = nil
     var lastTestedAt: Date? = nil
     var lastTestedSNI: String? = nil
+
+    var isGeoVerified: Bool { realCountryVerified == true }
+
+    var dedupKey: String {
+        "\(proto.rawValue)|\(host.lowercased())|\(port)|\(effectiveSNI.lowercased())"
+    }
+
+    var canUseCleanCFIP: Bool {
+        security == .tls && (transport == "ws" || transport == "grpc" || transport == "httpupgrade" || transport == "xhttp")
+    }
 
     var displayCountry: String {
         if countryCode == "XX" || countryCode.isEmpty { return "Unknown" }
@@ -319,6 +333,169 @@ struct SubscriptionSource: Identifiable, Codable, Hashable {
             category: "VLESS",
             isEnabled: true,
             isBuiltIn: true
+        ),
+        // Iran-Verified & REALITY Power Sources (2027-01)
+        SubscriptionSource(
+            id: "morpheus-iran",
+            name: "IR · morpheusadam Verified",
+            url: "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/verified-iran.txt",
+            category: "Iran",
+            isEnabled: true,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "morpheus-top30",
+            name: "IR · morpheusadam Top 30",
+            url: "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/top.txt",
+            category: "Iran",
+            isEnabled: true,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "justvisit-vless",
+            name: "IR · justVisiting VLESS (200)",
+            url: "https://raw.githubusercontent.com/justVisiting992/xray-Config-Collector/main/vless_iran.txt",
+            category: "REALITY",
+            isEnabled: true,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "justvisit-trojan",
+            name: "IR · justVisiting Trojan",
+            url: "https://raw.githubusercontent.com/justVisiting992/xray-Config-Collector/main/trojan_iran.txt",
+            category: "Iran",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "justvisit-hy2",
+            name: "IR · justVisiting Hy2",
+            url: "https://raw.githubusercontent.com/justVisiting992/xray-Config-Collector/main/hy2_iran.txt",
+            category: "Hy2",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "caa-iran",
+            name: "IR · CAA Verified",
+            url: "https://raw.githubusercontent.com/CAA-Family/CAA_V2ray/main/splitted/iran-verified.txt",
+            category: "Iran",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "caa-reality",
+            name: "IR · CAA REALITY (990)",
+            url: "https://raw.githubusercontent.com/CAA-Family/CAA_V2ray/main/splitted/by-protocol/reality.txt",
+            category: "REALITY",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "drmike-fast",
+            name: "IR · PulseConfigs Fast",
+            url: "https://raw.githubusercontent.com/drmikecrypto/PulseConfigs/main/fast/configs.txt",
+            category: "Iran",
+            isEnabled: true,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "drmike-reality",
+            name: "IR · PulseConfigs REALITY",
+            url: "https://raw.githubusercontent.com/drmikecrypto/PulseConfigs/main/features/reality.txt",
+            category: "REALITY",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "mosifree-reality",
+            name: "IR · Mosifree REALITY",
+            url: "https://raw.githubusercontent.com/Mosifree/-FREE2CONFIG/refs/heads/main/Reality",
+            category: "REALITY",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "shatak-hy2",
+            name: "IR · ShatakVPN Hy2",
+            url: "https://raw.githubusercontent.com/ShatakVPN/ConfigForge-V2Ray/main/configs/hysteria2.txt",
+            category: "Hy2",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        // Russian Whitelist & Xray-Tested Sources
+        SubscriptionSource(
+            id: "ru-igareck-wl",
+            name: "RU · igareck Whitelist CIDR",
+            url: "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/Vless-Reality-White-Lists-Rus-Mobile.txt",
+            category: "RU",
+            isEnabled: true,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "ru-igareck-mobile",
+            name: "RU · igareck Mobile 150",
+            url: "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_VLESS_RUS_mobile.txt",
+            category: "RU",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "ru-kort0881-vless",
+            name: "RU · kort0881 Clean VLESS",
+            url: "https://raw.githubusercontent.com/kort0881/vpn-vless-configs-russia/main/data/githubmirror/clean/vless.txt",
+            category: "RU",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "ru-kort0881-hy2",
+            name: "RU · kort0881 Clean Hy2",
+            url: "https://raw.githubusercontent.com/kort0881/vpn-vless-configs-russia/main/data/githubmirror/clean/hysteria2.txt",
+            category: "Hy2",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        // Chinese Mihomo / Sing-Box Verified Sources
+        SubscriptionSource(
+            id: "cn-passionsu-eu",
+            name: "CN · passionsu EU (mihomo)",
+            url: "https://raw.githubusercontent.com/passionsu-su/free-nodes/main/region/eu.txt",
+            category: "CN",
+            isEnabled: true,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "cn-passionsu-us",
+            name: "CN · passionsu US (mihomo)",
+            url: "https://raw.githubusercontent.com/passionsu-su/free-nodes/main/region/us.txt",
+            category: "CN",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "cn-nodesradar",
+            name: "CN · NodesRadar Stable (500)",
+            url: "https://leidahub.top/v2ray.txt",
+            category: "CN",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "cn-au1rxx",
+            name: "CN · Au1rxx Sing-Box Verified",
+            url: "https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/v2ray-base64.txt",
+            category: "CN",
+            isEnabled: false,
+            isBuiltIn: true
+        ),
+        SubscriptionSource(
+            id: "cn-freenodes",
+            name: "CN · free-nodes Daily 20",
+            url: "https://raw.githubusercontent.com/free-nodes/v2rayfree/main/sub",
+            category: "CN",
+            isEnabled: false,
+            isBuiltIn: true
         )
     ]
 }
@@ -476,10 +653,85 @@ struct ScanSettings: Codable, Hashable {
     var concurrency: Int = 24              // 12 ... 40
     var doublePassMedian: Bool = false
     var tlsHandshakeProbe: Bool = true
+    var deepWSProbe: Bool = true
+    var autoGeoEnrich: Bool = true
     var hideUnencrypted: Bool = true
     var hideIRDomains: Bool = true
     var hidePostQuantum: Bool = true
     var preferredClient: String = VPNClientApp.hiddify.rawValue
+}
+
+struct CleanIPResult: Identifiable, Codable, Hashable {
+    var id: String { ip }
+    var ip: String
+    var provider: String
+    var status: ProbeStatus = .untested
+    var tlsMs: Int? = nil
+
+    static let curatedCFPool: [(ip: String, provider: String)] = [
+        ("104.16.132.229", "CF 104.16"),
+        ("104.17.148.22", "CF 104.17"),
+        ("104.18.32.7", "CF 104.18"),
+        ("104.19.155.89", "CF 104.19"),
+        ("104.20.22.46", "CF 104.20"),
+        ("104.21.48.227", "CF 104.21"),
+        ("104.22.51.14", "CF 104.22"),
+        ("104.24.10.200", "CF 104.24"),
+        ("104.26.13.99", "CF 104.26"),
+        ("104.27.144.33", "CF 104.27"),
+        ("172.64.155.209", "CF 172.64"),
+        ("172.64.229.10", "CF 172.64"),
+        ("172.65.11.42", "CF 172.65"),
+        ("172.66.40.155", "CF 172.66"),
+        ("172.67.177.12", "CF 172.67"),
+        ("172.67.204.88", "CF 172.67"),
+        ("162.159.135.42", "CF 162.159"),
+        ("162.159.136.12", "CF 162.159"),
+        ("162.159.138.6", "CF 162.159"),
+        ("162.159.140.229", "CF 162.159"),
+        ("188.114.96.3", "CF 188.114"),
+        ("188.114.97.7", "CF 188.114"),
+        ("188.114.98.12", "CF 188.114"),
+        ("188.114.99.224", "CF 188.114"),
+        ("141.101.113.10", "CF 141.101"),
+        ("141.101.115.20", "CF 141.101"),
+        ("198.41.209.140", "CF 198.41"),
+        ("198.41.214.162", "CF 198.41"),
+        ("162.159.192.1", "CF Engage"),
+        ("162.159.195.1", "CF Engage"),
+        ("104.16.248.249", "CF Edge"),
+        ("104.18.148.99", "CF Edge")
+    ]
+}
+
+struct NetworkProfile: Identifiable, Codable, Hashable {
+    var id: String
+    var label: String
+    var icon: String
+    var sni: String = ""
+    var spoofEnabled: Bool = false
+    var fragmentEnabled: Bool = true
+    var fragmentPackets: String = "tlshello"
+    var cleanCFIP: String = ""
+    var topCount: Int = 20
+    var savedAt: Date? = nil
+    var savedTopNodes: [ProxyNode] = []
+
+    static let defaults: [NetworkProfile] = [
+        NetworkProfile(id: "wifi", label: "Wi-Fi", icon: "wifi"),
+        NetworkProfile(id: "mci", label: "MCI", icon: "antenna.radiowaves.left.and.right"),
+        NetworkProfile(id: "irancell", label: "Irancell", icon: "dot.radiowaves.left.and.right"),
+        NetworkProfile(id: "rightel", label: "Rightel", icon: "wave.3.right")
+    ]
+}
+
+struct GistConfig: Codable, Hashable {
+    var gistID: String
+    var gistURL: String
+    var subRawURL: String
+    var hiddifyRawURL: String
+    var clashRawURL: String
+    var lastPushed: Date? = nil
 }
 
 struct ScanSnapshot: Identifiable, Codable, Hashable {
@@ -493,6 +745,7 @@ struct ScanSnapshot: Identifiable, Codable, Hashable {
 }
 
 enum NodeSortOrder: String, CaseIterable, Identifiable {
+    case score = "Best Score"
     case ping = "Lowest Ping"
     case country = "Country"
     case proto = "Protocol"

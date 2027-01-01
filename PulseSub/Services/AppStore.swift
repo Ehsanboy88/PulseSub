@@ -28,6 +28,20 @@ final class AppStore: ObservableObject {
     @Published var subServerPort: UInt16 = 18443
     @Published var subServerLastHit: String = ""
 
+    // v1.1 Pro features: Clean CF IP Scanner, Network Profiles, Secret Gist Sync
+    @Published var cfResults: [CleanIPResult] = CleanIPResult.curatedCFPool.map {
+        CleanIPResult(ip: $0.ip, provider: $0.provider)
+    }
+    @Published var isScanningCF = false
+    @Published var cfTestSNI: String = "speed.cloudflare.com"
+    @Published var activeCFIP: String = ""
+    @Published var networkProfiles: [NetworkProfile] = NetworkProfile.defaults
+    @Published var gistConfig: GistConfig? = nil
+    @Published var gistStatus: String = "Not connected"
+    @Published var isSyncingGist = false
+    @Published var hasSavedGistToken = false
+    @Published var duplicatesRemovedCount = 0
+
     let networkMonitor = NetworkMonitor()
     private let geoService = GeoService()
     private var scanTask: Task<Void, Never>? = nil
@@ -41,6 +55,11 @@ final class AppStore: ObservableObject {
         static let settings = "pulsesub.settings.v1"
         static let spoof = "pulsesub.spoof.v1"
         static let sniList = "pulsesub.sni.v1"
+        static let activeCFIP = "pulsesub.activeCFIP.v1"
+        static let cfTestSNI = "pulsesub.cfTestSNI.v1"
+        static let profiles = "pulsesub.profiles.v1"
+        static let gistConfig = "pulsesub.gist.v1"
+        static let gistTokenAccount = "github.gist.token"
     }
 
     init() {
@@ -85,6 +104,11 @@ final class AppStore: ObservableObject {
             .sorted { a, b in
                 if a.status.sortRank != b.status.sortRank {
                     return a.status.sortRank < b.status.sortRank
+                }
+                let sa = a.qualityScore ?? 0
+                let sb = b.qualityScore ?? 0
+                if sa != sb {
+                    return sa > sb
                 }
                 return (a.latencyMs ?? Int.max) < (b.latencyMs ?? Int.max)
             }
@@ -193,6 +217,8 @@ final class AppStore: ObservableObject {
 
         var merged: [ProxyNode] = []
         var seenIDs = Set<String>()
+        var seenKeys = Set<String>()
+        var deduped = 0
 
         for i in sources.indices where sources[i].isEnabled {
             if Task.isCancelled { break }
@@ -218,9 +244,11 @@ final class AppStore: ObservableObject {
                     if settings.hideUnencrypted && node.security == .none { continue }
                     if settings.hideIRDomains && (node.host.lowercased().hasSuffix(".ir") || node.host.lowercased().contains("ir-learn")) { continue }
                     if settings.hidePostQuantum && node.hasPostQuantum { continue }
-                    if seenIDs.insert(node.id).inserted {
+                    if seenIDs.insert(node.id).inserted && seenKeys.insert(node.dedupKey).inserted {
                         merged.append(node)
                         accepted += 1
+                    } else {
+                        deduped += 1
                     }
                 }
                 sources[i].lastCount = accepted
@@ -233,6 +261,7 @@ final class AppStore: ObservableObject {
         }
 
         // Preserve any favorite/custom-imported nodes
+        duplicatesRemovedCount = deduped
         nodes = merged
         isFetching = false
         saveSources()
@@ -281,12 +310,13 @@ final class AppStore: ObservableObject {
             let uris = ConfigParser.extractURIs(from: text)
             var merged: [ProxyNode] = []
             var seenIDs = Set<String>()
+            var seenKeys = Set<String>()
             for uri in uris {
                 guard let node = ConfigParser.parse(uri: uri, sourceName: src.name) else { continue }
                 if settings.hideUnencrypted && node.security == .none { continue }
                 if settings.hideIRDomains && (node.host.lowercased().hasSuffix(".ir") || node.host.lowercased().contains("ir-learn")) { continue }
                 if settings.hidePostQuantum && node.hasPostQuantum { continue }
-                if seenIDs.insert(node.id).inserted {
+                if seenIDs.insert(node.id).inserted && seenKeys.insert(node.dedupKey).inserted {
                     merged.append(node)
                 }
             }
@@ -331,6 +361,9 @@ final class AppStore: ObservableObject {
             nodes[idx].status = .untested
             nodes[idx].latencyMs = nil
             nodes[idx].tlsLatencyMs = nil
+            nodes[idx].jitterMs = nil
+            nodes[idx].wsVerified = nil
+            nodes[idx].qualityScore = nil
         }
 
         scanTotal = indices.count
@@ -340,6 +373,7 @@ final class AppStore: ObservableObject {
 
         let timeout = settings.timeoutSeconds
         let checkTLS = settings.tlsHandshakeProbe
+        let checkWS = settings.deepWSProbe
         let doublePass = settings.doublePassMedian
         let maxConcurrent = max(6, min(40, settings.concurrency))
         let activeSpoofSNI = (spoof.enabled && !spoof.sni.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -366,6 +400,7 @@ final class AppStore: ObservableObject {
                         node,
                         timeout: timeout,
                         checkTLS: checkTLS,
+                        checkWS: checkWS,
                         doublePass: doublePass,
                         overrideSNI: overrideSNI
                     )
@@ -383,6 +418,9 @@ final class AppStore: ObservableObject {
                     nodes[idx].status = outcome.status
                     nodes[idx].latencyMs = outcome.latencyMs
                     nodes[idx].tlsLatencyMs = outcome.tlsLatencyMs
+                    nodes[idx].jitterMs = outcome.jitterMs
+                    nodes[idx].wsVerified = outcome.wsVerified
+                    nodes[idx].qualityScore = outcome.qualityScore
                     nodes[idx].lastTestedAt = Date()
                     nodes[idx].lastTestedSNI = outcome.testedSNI
                 }
@@ -401,13 +439,16 @@ final class AppStore: ObservableObject {
         let alive = aliveNodes.count
         let tlsOK = tlsOKCount
 
-        // Fill unknown country flags for top picks using GeoService (non-blocking bounded)
-        for pick in top where pick.countryCode == "XX" {
+        // Enrich real Geo-IP flags & country names for top picks (avoids fake repo tags)
+        let geoTargets = settings.autoGeoEnrich ? Array(top.prefix(35)) : top.filter { $0.countryCode == "XX" }
+        for pick in geoTargets where !pick.isGeoVerified {
+            if Task.isCancelled { break }
             if let info = await geoService.lookup(host: pick.host),
                let idx = nodes.firstIndex(where: { $0.id == pick.id }) {
                 nodes[idx].countryCode = info.code
                 nodes[idx].flag = info.flag
                 nodes[idx].countryName = info.name
+                nodes[idx].realCountryVerified = true
             }
         }
 
@@ -440,6 +481,7 @@ final class AppStore: ObservableObject {
             node,
             timeout: max(2.5, settings.timeoutSeconds),
             checkTLS: true,
+            checkWS: settings.deepWSProbe,
             doublePass: true,
             overrideSNI: overrideSNI
         )
@@ -447,6 +489,9 @@ final class AppStore: ObservableObject {
             nodes[idx].status = outcome.status
             nodes[idx].latencyMs = outcome.latencyMs
             nodes[idx].tlsLatencyMs = outcome.tlsLatencyMs
+            nodes[idx].jitterMs = outcome.jitterMs
+            nodes[idx].wsVerified = outcome.wsVerified
+            nodes[idx].qualityScore = outcome.qualityScore
             nodes[idx].lastTestedAt = Date()
             nodes[idx].lastTestedSNI = outcome.testedSNI
             return nodes[idx]
@@ -654,7 +699,189 @@ final class AppStore: ObservableObject {
     // MARK: - Export Helpers
 
     func effectiveNode(_ node: ProxyNode) -> ProxyNode {
-        ConfigParser.applySpoof(to: node, profile: spoof)
+        var out = ConfigParser.applySpoof(to: node, profile: spoof)
+        let cf = activeCFIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cf.isEmpty && out.canUseCleanCFIP {
+            out = ConfigParser.rewriteHost(in: out, newHost: cf)
+        }
+        return out
+    }
+
+    // MARK: - Clean Cloudflare IP Scanner
+
+    func scanCleanCFIPs() {
+        guard !isScanningCF else { return }
+        isScanningCF = true
+        let sni = cfTestSNI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "speed.cloudflare.com" : cfTestSNI
+        for i in cfResults.indices {
+            cfResults[i].status = .testing
+            cfResults[i].tlsMs = nil
+        }
+        let snapshot = cfResults
+        Task {
+            await withTaskGroup(of: (String, ProbeStatus, Int?).self) { group in
+                for item in snapshot {
+                    group.addTask {
+                        let (st, ms) = await NetworkProbeEngine.probeCleanCFIP(item.ip, sni: sni, timeout: 2.6)
+                        return (item.ip, st, ms)
+                    }
+                }
+                for await (ip, st, ms) in group {
+                    if let idx = cfResults.firstIndex(where: { $0.ip == ip }) {
+                        cfResults[idx].status = st
+                        cfResults[idx].tlsMs = ms
+                    }
+                }
+            }
+            cfResults.sort { ($0.tlsMs ?? Int.max) < ($1.tlsMs ?? Int.max) }
+            isScanningCF = false
+            let okCount = cfResults.filter { $0.status == .tlsOK }.count
+            showToast("CF Scan: \(okCount) clean IPs found")
+        }
+    }
+
+    func applyCFIP(_ ip: String) {
+        activeCFIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.set(activeCFIP, forKey: Keys.activeCFIP)
+        UserDefaults.standard.set(cfTestSNI, forKey: Keys.cfTestSNI)
+        syncLocalSubServer()
+        showToast(activeCFIP.isEmpty ? "Cleared Clean CF IP" : "Applied CF IP: \(activeCFIP)")
+    }
+
+    // MARK: - ISP / Network Profiles
+
+    func saveCurrentToProfile(_ profileID: String) {
+        guard let idx = networkProfiles.firstIndex(where: { $0.id == profileID }) else { return }
+        networkProfiles[idx].sni = spoof.sni
+        networkProfiles[idx].spoofEnabled = spoof.enabled
+        networkProfiles[idx].fragmentEnabled = spoof.fragmentEnabled
+        networkProfiles[idx].fragmentPackets = spoof.fragmentPackets
+        networkProfiles[idx].cleanCFIP = activeCFIP
+        networkProfiles[idx].topCount = settings.topCount
+        networkProfiles[idx].savedAt = Date()
+        networkProfiles[idx].savedTopNodes = Array(topPicks.prefix(20))
+        saveProfiles()
+        showToast("Saved \(networkProfiles[idx].label) profile")
+    }
+
+    func loadProfile(_ profileID: String) {
+        guard let p = networkProfiles.first(where: { $0.id == profileID }) else { return }
+        spoof.sni = p.sni
+        spoof.enabled = p.spoofEnabled
+        spoof.fragmentEnabled = p.fragmentEnabled
+        spoof.fragmentPackets = p.fragmentPackets
+        activeCFIP = p.cleanCFIP
+        settings.topCount = p.topCount
+        UserDefaults.standard.set(activeCFIP, forKey: Keys.activeCFIP)
+        saveSpoof()
+        saveSettings()
+        if !p.savedTopNodes.isEmpty && nodes.isEmpty {
+            nodes = p.savedTopNodes
+        }
+        syncLocalSubServer()
+        showToast("Loaded \(p.label) profile")
+    }
+
+    func saveProfiles() {
+        if let data = try? JSONEncoder().encode(networkProfiles) {
+            UserDefaults.standard.set(data, forKey: Keys.profiles)
+        }
+    }
+
+    // MARK: - Permanent Secret GitHub Gist Subscription
+
+    func saveGistToken(_ token: String) {
+        let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if KeychainHelper.save(account: Keys.gistTokenAccount, value: clean) {
+            hasSavedGistToken = true
+            showToast("Token saved securely in Keychain")
+        } else {
+            showToast("Could not save token to Keychain")
+        }
+    }
+
+    func clearGistConfig() {
+        KeychainHelper.delete(account: Keys.gistTokenAccount)
+        UserDefaults.standard.removeObject(forKey: Keys.gistConfig)
+        hasSavedGistToken = false
+        gistConfig = nil
+        gistStatus = "Not connected"
+        showToast("Disconnected Secret Gist")
+    }
+
+    func pushToSecretGist() {
+        let picks = topPicks
+        guard !picks.isEmpty else {
+            showToast("Run a scan first")
+            return
+        }
+        guard let token = KeychainHelper.load(account: Keys.gistTokenAccount), !token.isEmpty else {
+            showToast("Save a GitHub token (gist scope) first")
+            return
+        }
+        guard !isSyncingGist else { return }
+        isSyncingGist = true
+        gistStatus = "Syncing..."
+
+        let uris = picks.map { effectiveNode($0).rawURI }
+        let b64 = ConfigParser.encodeBase64Subscription(uris: uris)
+        let raw = uris.joined(separator: "\n")
+        let json = ConfigParser.exportSingBoxJSON(nodes: picks, profile: spoof)
+        let yaml = ConfigParser.exportClashYAML(nodes: picks, profile: spoof)
+        let title = "PulseSub Top \(picks.count)"
+        let existingID = gistConfig?.gistID
+
+        Task {
+            do {
+                let updated = try await GistSyncService.pushSubscription(
+                    token: token,
+                    existingGistID: existingID,
+                    title: title,
+                    base64Sub: b64,
+                    rawText: raw,
+                    hiddifyJSON: json,
+                    clashYAML: yaml
+                )
+                gistConfig = updated
+                if let data = try? JSONEncoder().encode(updated) {
+                    UserDefaults.standard.set(data, forKey: Keys.gistConfig)
+                }
+                gistStatus = "Synced \(picks.count) nodes"
+                showToast("Permanent Gist sub updated!")
+            } catch {
+                gistStatus = error.localizedDescription
+                showToast("Gist sync failed")
+            }
+            isSyncingGist = false
+        }
+    }
+
+    func openGistInClient(_ client: VPNClientApp, useJSON: Bool = false) {
+        guard let cfg = gistConfig else {
+            showToast("Push to Secret Gist first")
+            return
+        }
+        let target: String
+        if client == .clash && !cfg.clashRawURL.isEmpty {
+            target = cfg.clashRawURL
+        } else if (client == .singBox || (client == .hiddify && useJSON)) && !cfg.hiddifyRawURL.isEmpty {
+            target = cfg.hiddifyRawURL
+        } else {
+            target = cfg.subRawURL
+        }
+        UIPasteboard.general.string = target
+        guard let url = client.subscriptionImportURL(for: target, name: "PulseSub-Gist") else {
+            showToast("Gist link copied")
+            return
+        }
+        UIApplication.shared.open(url, options: [:]) { success in
+            Task { @MainActor in
+                if !success {
+                    self.showToast("\(client.rawValue) not installed — link copied")
+                }
+            }
+        }
     }
 
     func copyURI(for node: ProxyNode) {
@@ -829,6 +1056,21 @@ final class AppStore: ObservableObject {
            !decoded.isEmpty {
             sniCandidates = decoded
         }
+        activeCFIP = d.string(forKey: Keys.activeCFIP) ?? ""
+        if let savedSNI = d.string(forKey: Keys.cfTestSNI), !savedSNI.isEmpty {
+            cfTestSNI = savedSNI
+        }
+        if let data = d.data(forKey: Keys.profiles),
+           let decoded = try? JSONDecoder().decode([NetworkProfile].self, from: data),
+           !decoded.isEmpty {
+            networkProfiles = decoded
+        }
+        if let data = d.data(forKey: Keys.gistConfig),
+           let decoded = try? JSONDecoder().decode(GistConfig.self, from: data) {
+            gistConfig = decoded
+            gistStatus = "Ready"
+        }
+        hasSavedGistToken = !(KeychainHelper.load(account: Keys.gistTokenAccount) ?? "").isEmpty
     }
 
     func saveSources() {

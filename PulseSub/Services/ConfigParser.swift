@@ -788,4 +788,49 @@ enum ConfigParser {
         lines.append("  - MATCH,PulseSub")
         return lines.joined(separator: "\n")
     }
+
+    /// Replaces the connection server/IP inside a proxy URI while preserving SNI and Host header
+    /// (used for Clean Cloudflare IP injection on WS/gRPC/HTTPUpgrade configs).
+    static func rewriteHost(in node: ProxyNode, newHost: String) -> ProxyNode {
+        let clean = newHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, node.canUseCleanCFIP else { return node }
+        var copy = node
+        let oldHost = node.host
+        copy.host = clean
+
+        if node.proto == .vmess {
+            let rawBody = String(node.rawURI.dropFirst("vmess://".count))
+            let (b64, frag) = splitFragmentAndSanitize(rawBody)
+            if let decoded = decodeBase64Flexible(b64),
+               let data = decoded.data(using: .utf8),
+               var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                if (obj["sni"] as? String ?? "").isEmpty { obj["sni"] = oldHost }
+                if (obj["host"] as? String ?? "").isEmpty { obj["host"] = oldHost }
+                obj["add"] = clean
+                if let reData = try? JSONSerialization.data(withJSONObject: obj) {
+                    let suffix = frag.isEmpty ? "" : "#\(frag)"
+                    copy.rawURI = "vmess://\(reData.base64EncodedString())\(suffix)"
+                }
+            }
+            return copy
+        }
+
+        let (base, frag) = splitFragmentAndSanitize(node.rawURI)
+        if var comps = URLComponents(string: base) {
+            var q = comps.queryItems ?? []
+            if !q.contains(where: { $0.name.lowercased() == "sni" }) && !node.effectiveSNI.isEmpty {
+                q.append(URLQueryItem(name: "sni", value: node.effectiveSNI))
+            }
+            if !q.contains(where: { $0.name.lowercased() == "host" }) && !oldHost.isEmpty {
+                q.append(URLQueryItem(name: "host", value: oldHost))
+            }
+            comps.queryItems = q
+            comps.host = clean
+            if let rebuilt = comps.string {
+                let suffix = frag.isEmpty ? "" : "#\(frag)"
+                copy.rawURI = rebuilt + suffix
+            }
+        }
+        return copy
+    }
 }

@@ -36,6 +36,13 @@ struct AllNodesView: View {
             }
         }
         switch sortOrder {
+        case .score:
+            return list.sorted { a, b in
+                let sa = a.qualityScore ?? 0
+                let sb = b.qualityScore ?? 0
+                if sa != sb { return sa > sb }
+                return (a.latencyMs ?? Int.max) < (b.latencyMs ?? Int.max)
+            }
         case .ping:
             return list.sorted { ($0.latencyMs ?? Int.max) < ($1.latencyMs ?? Int.max) }
         case .country:

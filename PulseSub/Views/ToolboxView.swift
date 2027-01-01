@@ -12,6 +12,9 @@ struct ToolboxView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         ipInfoCard
+                        CleanCFIPCard()
+                        NetworkProfilesCard()
+                        SecretGistCard()
                         dnsCard
                         settingsCard
                         favoritesSection
@@ -157,6 +160,20 @@ struct ToolboxView: View {
             ))
             .font(.caption)
             .tint(GlassPalette.emerald)
+
+            Toggle("Deep WebSocket Upgrade Check (Drop Fakes)", isOn: Binding(
+                get: { store.settings.deepWSProbe },
+                set: { store.settings.deepWSProbe = $0; store.saveSettings() }
+            ))
+            .font(.caption)
+            .tint(GlassPalette.emerald)
+
+            Toggle("Auto Geo-IP Flag Verify (Top 35)", isOn: Binding(
+                get: { store.settings.autoGeoEnrich },
+                set: { store.settings.autoGeoEnrich = $0; store.saveSettings() }
+            ))
+            .font(.caption)
+            .tint(GlassPalette.cyan)
 
             Toggle("Double-Pass Average Ping (Slower, Stable)", isOn: Binding(
                 get: { store.settings.doublePassMedian },

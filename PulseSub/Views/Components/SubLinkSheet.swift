@@ -30,6 +30,45 @@ struct SubLinkSheet: View {
                 LiquidGlassBackground()
                 ScrollView {
                     VStack(spacing: 16) {
+                        if let gist = store.gistConfig {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Label("Permanent HTTPS Gist Link", systemImage: "icloud.fill")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(GlassPalette.emerald)
+                                    Spacer()
+                                    ChipView(text: "ALWAYS ON", color: GlassPalette.emerald)
+                                }
+                                Text(gist.subRawURL)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.8))
+                                    .lineLimit(2)
+                                HStack(spacing: 8) {
+                                    Button("Copy HTTPS") {
+                                        UIPasteboard.general.string = gist.subRawURL
+                                        store.showToast("Copied permanent Gist URL")
+                                    }
+                                    .font(.caption2.weight(.bold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(GlassPalette.emerald.opacity(0.22), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .foregroundStyle(GlassPalette.emerald)
+                                    .buttonStyle(.plain)
+
+                                    Button("Add to Hiddify") {
+                                        store.openGistInClient(.hiddify, useJSON: true)
+                                    }
+                                    .font(.caption2.weight(.bold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(GlassPalette.violet, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .foregroundStyle(.white)
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(14)
+                            .liquidGlass(cornerRadius: 20, tint: GlassPalette.emerald, strokeOpacity: 0.3)
+                        }
                         statusCard
                         directHiddifyButton
                         endpointPickerCard
