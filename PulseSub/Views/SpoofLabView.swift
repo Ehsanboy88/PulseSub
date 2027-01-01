@@ -104,6 +104,16 @@ struct SpoofLabView: View {
             ))
             .font(.caption.weight(.medium))
             .tint(GlassPalette.amber)
+
+            if store.spoof.enabled || !store.spoof.sni.isEmpty || !store.spoof.hostHeader.isEmpty {
+                Button(role: .destructive) {
+                    store.resetSpoofProfile()
+                } label: {
+                    Label("Reset Spoof Profile", systemImage: "arrow.counterclockwise")
+                        .font(.caption.weight(.semibold))
+                }
+                .tint(GlassPalette.rose)
+            }
         }
         .padding(16)
         .liquidGlass(cornerRadius: 22, tint: GlassPalette.violet, strokeOpacity: 0.25)

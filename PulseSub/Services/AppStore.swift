@@ -217,14 +217,85 @@ final class AppStore: ObservableObject {
 
     // MARK: - On-Device Live Probe
 
-    private func performScan() async {
+    func fetchAndScanSingleSource(_ source: SubscriptionSource) {
+        scanTask?.cancel()
+        scanTask = Task {
+            await performFetchSingle(source)
+            if !Task.isCancelled && !nodes.isEmpty {
+                await performScan(scanAllOverride: true)
+            }
+        }
+    }
+
+    private func performFetchSingle(_ src: SubscriptionSource) async {
+        isFetching = true
+        statusLine = "Fetching \(src.name)..."
+        guard let url = URL(string: src.url) else {
+            statusLine = "Invalid subscription URL"
+            isFetching = false
+            showToast("Invalid URL")
+            return
+        }
+        let start = CFAbsoluteTimeGetCurrent()
+        if let idx = sources.firstIndex(where: { $0.id == src.id }) {
+            sources[idx].lastStatus = "Loading..."
+        }
+        do {
+            var req = URLRequest(url: url, timeoutInterval: 15)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let elapsed = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                if let idx = sources.firstIndex(where: { $0.id == src.id }) {
+                    sources[idx].lastStatus = "HTTP error"
+                    sources[idx].lastLatencyMs = elapsed
+                }
+                isFetching = false
+                showToast("Subscription returned HTTP error")
+                return
+            }
+            let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+            let uris = ConfigParser.extractURIs(from: text)
+            var merged: [ProxyNode] = []
+            var seenIDs = Set<String>()
+            for uri in uris {
+                guard let node = ConfigParser.parse(uri: uri, sourceName: src.name) else { continue }
+                if settings.hideUnencrypted && node.security == .none { continue }
+                if settings.hideIRDomains && (node.host.lowercased().hasSuffix(".ir") || node.host.lowercased().contains("ir-learn")) { continue }
+                if settings.hidePostQuantum && node.hasPostQuantum { continue }
+                if seenIDs.insert(node.id).inserted {
+                    merged.append(node)
+                }
+            }
+            if let idx = sources.firstIndex(where: { $0.id == src.id }) {
+                sources[idx].lastCount = merged.count
+                sources[idx].lastStatus = "OK (\(merged.count))"
+                sources[idx].lastFetchAt = Date()
+                sources[idx].lastLatencyMs = elapsed
+                saveSources()
+            }
+            nodes = merged
+            isFetching = false
+            statusLine = merged.isEmpty ? "0 valid configs found in \(src.name)" : "Loaded \(merged.count) configs from \(src.name)"
+        } catch {
+            if let idx = sources.firstIndex(where: { $0.id == src.id }) {
+                sources[idx].lastStatus = "Unreachable"
+            }
+            isFetching = false
+            statusLine = "Failed to reach \(src.name)"
+            showToast("Source unreachable")
+        }
+    }
+
+    private func performScan(scanAllOverride: Bool = false) async {
         guard !nodes.isEmpty else {
             showToast("Fetch sources first")
             return
         }
 
         isScanning = true
-        let limit = min(nodes.count, max(20, settings.maxPoolSize))
+        let limit = scanAllOverride ? min(nodes.count, 1000) : min(nodes.count, max(20, settings.maxPoolSize))
         // Pick balanced spread across loaded nodes so multiple countries & protocols are sampled
         let indices: [Int]
         if limit >= nodes.count {
@@ -470,11 +541,16 @@ final class AppStore: ObservableObject {
 
     // MARK: - Sources Management
 
-    func addCustomSource(name: String, url: String) {
+    @discardableResult
+    func addCustomSource(name: String, url: String) -> SubscriptionSource? {
         let cleanURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard cleanURL.lowercased().hasPrefix("http://") || cleanURL.lowercased().hasPrefix("https://") else {
             showToast("URL must start with https:// or http://")
-            return
+            return nil
+        }
+        if let existing = sources.first(where: { $0.url == cleanURL }) {
+            showToast("Source already exists")
+            return existing
         }
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (URL(string: cleanURL)?.host ?? "Custom Source")
@@ -490,11 +566,29 @@ final class AppStore: ObservableObject {
         sources.insert(src, at: 0)
         saveSources()
         showToast("Added source: \(cleanName)")
+        return src
     }
 
     func removeSource(_ id: String) {
         sources.removeAll { $0.id == id && !$0.isBuiltIn }
         saveSources()
+    }
+
+    func smartImportClipboard(_ raw: String, sourceName: String = "Clipboard", switchToTop: (() -> Void)? = nil) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://"),
+           !trimmed.contains("\n") {
+            if let src = addCustomSource(name: "", url: trimmed) {
+                fetchAndScanSingleSource(src)
+                switchToTop?()
+            }
+            return
+        }
+        importRawText(trimmed, sourceName: sourceName)
+        if !nodes.isEmpty {
+            scanCurrentPool()
+            switchToTop?()
+        }
     }
 
     func importRawText(_ raw: String, sourceName: String = "Clipboard") {
@@ -651,6 +745,12 @@ final class AppStore: ObservableObject {
         if let data = try? JSONEncoder().encode(sniCandidates) {
             UserDefaults.standard.set(data, forKey: Keys.sniList)
         }
+    }
+
+    func resetSpoofProfile() {
+        spoof = SpoofProfile()
+        saveSpoof()
+        showToast("Spoof settings reset")
     }
 
     func clearHistory() {

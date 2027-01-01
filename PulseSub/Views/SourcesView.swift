@@ -65,12 +65,12 @@ struct SourcesView: View {
 
             Button {
                 if let clip = UIPasteboard.general.string, !clip.isEmpty {
-                    store.importRawText(clip, sourceName: "Clipboard")
+                    store.smartImportClipboard(clip, sourceName: "Clipboard")
                 } else {
                     showPasteSheet = true
                 }
             } label: {
-                Label("Import", systemImage: "doc.on.clipboard")
+                Label("Paste Sub / Link", systemImage: "doc.on.clipboard")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11)
@@ -119,6 +119,19 @@ struct SourcesView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button {
+                    store.fetchAndScanSingleSource(src)
+                } label: {
+                    Label("Test Only", systemImage: "bolt.fill")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(GlassPalette.cyan.opacity(0.18), in: Capsule())
+                        .foregroundStyle(GlassPalette.cyan)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.isScanning || store.isFetching)
+
                 if !src.isBuiltIn {
                     Button(role: .destructive) {
                         store.removeSource(src.id)
@@ -149,19 +162,35 @@ struct SourcesView: View {
                         .padding(12)
                         .background(Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     Button {
-                        store.addCustomSource(name: newName, url: newURL)
+                        if let src = store.addCustomSource(name: newName, url: newURL) {
+                            store.fetchAndScanSingleSource(src)
+                        }
                         newName = ""
                         newURL = ""
                         showAddSheet = false
                     } label: {
-                        Text("Add Subscription URL")
+                        Text("Add & Scan Now")
                             .font(.subheadline.weight(.bold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 13)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(GlassPalette.cyan)
+                    .tint(GlassPalette.emerald)
                     .foregroundStyle(.black)
+
+                    Button {
+                        store.addCustomSource(name: newName, url: newURL)
+                        newName = ""
+                        newURL = ""
+                        showAddSheet = false
+                    } label: {
+                        Text("Add Only (Save to List)")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(GlassPalette.cyan)
                     Spacer()
                 }
                 .padding()
@@ -182,7 +211,7 @@ struct SourcesView: View {
             ZStack {
                 LiquidGlassBackground()
                 VStack(spacing: 12) {
-                    Text("Paste plain URIs (vless://, vmess://, ss://, trojan://) or Base64 subscription text:")
+                    Text("Paste a subscription URL (https://...), plain URIs (vless://, vmess://, ss://, trojan://), or Base64 text:")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -193,11 +222,11 @@ struct SourcesView: View {
                         .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .frame(minHeight: 220)
                     Button {
-                        store.importRawText(rawPaste, sourceName: "Manual Paste")
+                        store.smartImportClipboard(rawPaste, sourceName: "Manual Paste")
                         rawPaste = ""
                         showPasteSheet = false
                     } label: {
-                        Text("Import Configs")
+                        Text("Import & Scan Now")
                             .font(.subheadline.weight(.bold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 13)

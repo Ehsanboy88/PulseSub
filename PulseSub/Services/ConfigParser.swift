@@ -71,11 +71,31 @@ enum ConfigParser {
         return nil
     }
 
+    private static func splitFragmentAndSanitize(_ uri: String) -> (base: String, remark: String) {
+        var base = uri
+        var remark = ""
+        if let hashIdx = uri.firstIndex(of: "#") {
+            base = String(uri[..<hashIdx])
+            let rawFrag = String(uri[uri.index(after: hashIdx)...])
+            remark = rawFrag.removingPercentEncoding ?? rawFrag
+        }
+        // Sanitize stray unencoded characters commonly found in public V2Ray lists (e.g. spaces, pipes)
+        base = base
+            .replacingOccurrences(of: " ", with: "%20")
+            .replacingOccurrences(of: "|", with: "%7C")
+            .replacingOccurrences(of: "{", with: "%7B")
+            .replacingOccurrences(of: "}", with: "%7D")
+            .replacingOccurrences(of: "^", with: "%5E")
+        return (base, remark)
+    }
+
     private static func parseURLStyle(_ uri: String, proto: ProxyProtocol, sourceName: String) -> ProxyNode? {
+        // Split #remark BEFORE URLComponents because unencoded spaces/emojis/| break URLComponents!
+        let (rawBase, remark) = splitFragmentAndSanitize(uri)
         // Normalize hy2:// to hysteria2:// for URLComponents stability
-        let normalized = uri.lowercased().hasPrefix("hy2://")
-            ? "hysteria2://" + uri.dropFirst(6)
-            : uri
+        let normalized = rawBase.lowercased().hasPrefix("hy2://")
+            ? "hysteria2://" + rawBase.dropFirst(6)
+            : rawBase
         guard let comps = URLComponents(string: normalized),
               let host = comps.host, !host.isEmpty,
               let port = comps.port, port > 0 && port <= 65535 else {
@@ -87,9 +107,6 @@ enum ConfigParser {
         for item in comps.queryItems ?? [] {
             q[item.name.lowercased()] = item.value ?? ""
         }
-
-        let rawFrag = comps.fragment ?? ""
-        let remark = rawFrag.removingPercentEncoding ?? rawFrag
 
         let secRaw = (q["security"] ?? "").lowercased()
         let security: SecurityType
@@ -443,9 +460,10 @@ enum ConfigParser {
             return node.rawURI
 
         case .vless, .trojan, .hysteria2, .tuic:
-            let base = node.rawURI.lowercased().hasPrefix("hy2://")
-                ? "hysteria2://" + node.rawURI.dropFirst(6)
-                : node.rawURI
+            let (rawBase, _) = splitFragmentAndSanitize(node.rawURI)
+            let base = rawBase.lowercased().hasPrefix("hy2://")
+                ? "hysteria2://" + rawBase.dropFirst(6)
+                : rawBase
             guard var comps = URLComponents(string: base) else { return node.rawURI }
             var items = comps.queryItems ?? []
 
@@ -681,70 +699,76 @@ enum ConfigParser {
             "    - \(profile.remoteDNS.isEmpty ? "https://1.1.1.1/dns-query" : profile.remoteDNS)",
             "proxies:"
         ]
+        // Normalize YAML escaping safely
+        func yamlEsc(_ s: String) -> String {
+            s.replacingOccurrences(of: "\\", with: "\\\\")
+             .replacingOccurrences(of: "\"", with: "\\\"")
+             .replacingOccurrences(of: "\n", with: " ")
+        }
         var names: [String] = []
         for (idx, n) in effective.enumerated() {
-            let safeName = "\(n.countryCode)-\(idx + 1)-\(n.proto.rawValue)"
+            let safeName = yamlEsc("\(n.countryCode)-\(idx + 1)-\(n.proto.rawValue)")
             switch n.proto {
             case .vless:
                 names.append(safeName)
                 lines.append("  - name: \"\(safeName)\"")
                 lines.append("    type: vless")
-                lines.append("    server: \"\(n.host)\"")
+                lines.append("    server: \"\(yamlEsc(n.host))\"")
                 lines.append("    port: \(n.port)")
-                lines.append("    uuid: \"\(n.credential)\"")
+                lines.append("    uuid: \"\(yamlEsc(n.credential))\"")
                 lines.append("    udp: true")
-                if !n.flow.isEmpty { lines.append("    flow: \"\(n.flow)\"") }
+                if !n.flow.isEmpty { lines.append("    flow: \"\(yamlEsc(n.flow))\"") }
                 if n.security != .none {
                     lines.append("    tls: true")
-                    lines.append("    servername: \"\(n.effectiveSNI)\"")
+                    lines.append("    servername: \"\(yamlEsc(n.effectiveSNI))\"")
                     if n.allowInsecure { lines.append("    skip-cert-verify: true") }
                     if !n.fingerprint.isEmpty && n.fingerprint != "keep" {
-                        lines.append("    client-fingerprint: \"\(n.fingerprint)\"")
+                        lines.append("    client-fingerprint: \"\(yamlEsc(n.fingerprint))\"")
                     }
                     if n.security == .reality && !n.publicKey.isEmpty {
                         lines.append("    reality-opts:")
-                        lines.append("      public-key: \"\(n.publicKey)\"")
-                        lines.append("      short-id: \"\(n.shortId)\"")
+                        lines.append("      public-key: \"\(yamlEsc(n.publicKey))\"")
+                        lines.append("      short-id: \"\(yamlEsc(n.shortId))\"")
                     }
                 }
                 if n.transport == "ws" {
                     lines.append("    network: ws")
                     lines.append("    ws-opts:")
-                    lines.append("      path: \"\(n.path.isEmpty ? "/" : n.path)\"")
+                    lines.append("      path: \"\(yamlEsc(n.path.isEmpty ? "/" : n.path))\"")
                     if !n.hostHeader.isEmpty {
                         lines.append("      headers:")
-                        lines.append("        Host: \"\(n.hostHeader)\"")
+                        lines.append("        Host: \"\(yamlEsc(n.hostHeader))\"")
                     }
                 }
             case .trojan:
                 names.append(safeName)
                 lines.append("  - name: \"\(safeName)\"")
                 lines.append("    type: trojan")
-                lines.append("    server: \"\(n.host)\"")
+                lines.append("    server: \"\(yamlEsc(n.host))\"")
                 lines.append("    port: \(n.port)")
-                lines.append("    password: \"\(n.credential)\"")
-                lines.append("    sni: \"\(n.effectiveSNI)\"")
+                lines.append("    password: \"\(yamlEsc(n.credential))\"")
+                lines.append("    sni: \"\(yamlEsc(n.effectiveSNI))\"")
                 lines.append("    skip-cert-verify: \(n.allowInsecure ? "true" : "false")")
             case .shadowsocks:
                 names.append(safeName)
                 lines.append("  - name: \"\(safeName)\"")
                 lines.append("    type: ss")
-                lines.append("    server: \"\(n.host)\"")
+                lines.append("    server: \"\(yamlEsc(n.host))\"")
                 lines.append("    port: \(n.port)")
-                lines.append("    cipher: \"\(n.ssMethod.isEmpty ? "aes-256-gcm" : n.ssMethod)\"")
-                lines.append("    password: \"\(n.credential)\"")
+                lines.append("    cipher: \"\(yamlEsc(n.ssMethod.isEmpty ? "aes-256-gcm" : n.ssMethod))\"")
+                lines.append("    password: \"\(yamlEsc(n.credential))\"")
             case .vmess:
                 names.append(safeName)
                 lines.append("  - name: \"\(safeName)\"")
                 lines.append("    type: vmess")
-                lines.append("    server: \"\(n.host)\"")
+                lines.append("    server: \"\(yamlEsc(n.host))\"")
                 lines.append("    port: \(n.port)")
-                lines.append("    uuid: \"\(n.credential)\"")
+                lines.append("    uuid: \"\(yamlEsc(n.credential))\"")
                 lines.append("    alterId: 0")
                 lines.append("    cipher: auto")
                 if n.security != .none {
                     lines.append("    tls: true")
-                    lines.append("    servername: \"\(n.effectiveSNI)\"")
+                    lines.append("    servername: \"\(yamlEsc(n.effectiveSNI))\"")
                 }
             default:
                 continue

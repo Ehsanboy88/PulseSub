@@ -166,20 +166,21 @@ struct TopTenView: View {
 
                 Spacer()
 
-                Toggle(isOn: Binding(
-                    get: { store.settings.diverseCountries },
-                    set: { val in
-                        store.settings.diverseCountries = val
-                        store.saveSettings()
-                    }
-                )) {
+                HStack(spacing: 8) {
                     Text("Diverse Countries")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Toggle("", isOn: Binding(
+                        get: { store.settings.diverseCountries },
+                        set: { val in
+                            store.settings.diverseCountries = val
+                            store.saveSettings()
+                        }
+                    ))
+                    .labelsHidden()
+                    .tint(GlassPalette.emerald)
                 }
-                .toggleStyle(.switch)
-                .tint(GlassPalette.emerald)
-                .fixedSize()
             }
 
             if store.spoof.enabled {
